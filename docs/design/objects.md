@@ -389,3 +389,17 @@ syscalls 216-219 and 77; clock.h):
   Values: b_off + floor((r - a_off) * num / den), saturating (128-bit).
   PA_CLOCK_UTC (0x40) is defined; nothing creates a UTC clock yet.
 - Mode 17's `clocks`.
+
+## Nesting a program chooses (no recursion)
+
+The kernel stack is 16 KiB, so nothing recurses once per level of something
+a program builds (usertest checks 758-761).
+
+- Destroying an object releases what it held (a channel's unread messages
+  and the handles in them, a process's handle table). While a thread is
+  destroying (`Thread.destroying`), an object whose last reference goes
+  waits on the thread's list, linked through the header's `observers`, and
+  the outermost `release` destroys the list in a loop (Zircon's
+  `DeferredDeleter`). An interrupt on that CPU adds to the same list.
+- `PROCESS_MAPS` walks the VMAR tree in one pass with a heap stack of the
+  open regions.

@@ -353,6 +353,13 @@ enum Scheduler {
         return ThreadHandle(thread: thread)
     }
 
+    /// The running thread, or nil before there are threads (early boot).
+    static var currentIfAny: ThreadPointer? {
+        let saved = arch_interrupts_save()
+        defer { arch_interrupts_restore(saved) }
+        return cpus[Int(Cpu.current)].current
+    }
+
     /// The running thread.
     static var current: ThreadPointer {
         let saved = arch_interrupts_save()

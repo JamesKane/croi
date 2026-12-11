@@ -14,7 +14,9 @@ struct ObjectHeader: ~Copyable {
     let koid: UInt64
     let lock = SpinLock()
     var signals: UInt32 = 0
-    /// Waits registered on it (intrusive list).
+    /// Waits registered on it (intrusive list). While it is being
+    /// destroyed, `observers` links it on its thread's deferred list
+    /// instead (`Objects`).
     var observers: ObserverPointer?
     let references = Atomic<Int>(1)
     /// Handles to it, in handle tables and in channel messages in flight
@@ -39,7 +41,6 @@ struct ObjectHeader: ~Copyable {
         guard header.references.add(1, ordering: .relaxed).newValue > 1 else { panic("object: retained after release") }
     }
 
-    /// Drops a reference; the last destroys the object (by type).
     /// Takes a reference unless the object is already on its way out
     /// (count 0): for references found through a non-owning link.
     func tryRetain() -> Bool {
@@ -53,10 +54,16 @@ struct ObjectHeader: ~Copyable {
         return false
     }
 
+    /// Drops a reference; the last destroys the object (by type). A
+    /// destroy drops references in turn (a channel's unread messages, a
+    /// process's handles), and what a program builds can nest those
+    /// without limit, so one met while the thread is already destroying
+    /// waits on its list, and the outermost release frees them in a loop
+    /// (Zircon's DeferredDeleter).
     func release() {
         guard header.references.subtract(1, ordering: .acquiringAndReleasing).newValue == 0 else { return }
         guard header.observers == nil else { panic("object: destroyed with waits registered") }
-        Objects.destroy(self)
+        Objects.destroyDeferring(self)
     }
 
     /// A handle to it is gone for good (closed, or freed with the message
@@ -126,7 +133,45 @@ enum Objects {
         }
     }
 
-    static func destroy(_ object: ObjectPointer) {
+    /// Destroys `object` (its last reference gone), or puts it on the
+    /// running thread's list if that thread is destroying already. The list
+    /// links through the header's `observers`, which is nil by now. With no
+    /// thread yet (early boot) it destroys at once.
+    static func destroyDeferring(_ object: ObjectPointer) {
+        let saved = arch_interrupts_save()
+        guard let me = Scheduler.currentIfAny else {
+            arch_interrupts_restore(saved)
+            destroy(object)
+            return
+        }
+        if me.pointee.destroying {
+            let head = me.pointee.deferredDestroy
+            object.header.observers = head == 0 ? nil : ObserverPointer(address: head)
+            me.pointee.deferredDestroy = object.address
+            arch_interrupts_restore(saved)
+            return
+        }
+        me.pointee.destroying = true
+        arch_interrupts_restore(saved)
+        var next: ObjectPointer? = object
+        while let current = next {
+            destroy(current)
+            let again = arch_interrupts_save()
+            let head = me.pointee.deferredDestroy
+            if head == 0 {
+                me.pointee.destroying = false
+                next = nil
+            } else {
+                let popped = ObjectPointer(address: head)
+                me.pointee.deferredDestroy = popped.header.observers?.address ?? 0
+                popped.header.observers = nil
+                next = popped
+            }
+            arch_interrupts_restore(again)
+        }
+    }
+
+    private static func destroy(_ object: ObjectPointer) {
         switch object.header.type {
         case .event: free(object, as: EventObject.self)
         case .port: Ports.destroy(object)

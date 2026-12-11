@@ -3295,6 +3295,32 @@ static int64_t info_topics(const startup_t *s) {
                  sys6(CROI_SYS_VMAR_MAP, s->vmar | (uint64_t)(CROI_VM_PERM_READ | CROI_VM_PERM_WRITE) << 32, 0,
                       scratch_vmo, 0, 16 * PAGE, (uint64_t)&scratch) == 0);
   croi_info_maps_t *maps = (croi_info_maps_t *)scratch;
+  // A chain of 400 channels, each queued in the one before, is freed in a
+  // loop: freeing it recursively overflowed the kernel stack.
+  uint32_t link = 0, ends[2] = {0, 0};
+  int chained = 1;
+  for (int i = 0; i < 400; i++) {
+    chained &= sys(CROI_SYS_CHANNEL_CREATE, 0, (uint64_t)&ends[0], (uint64_t)&ends[1], 0, 0) == 0;
+    if (link != 0) chained &= chan_write(ends[0], 0, 0, &link, 1) == 0;
+    sys(CROI_SYS_HANDLE_CLOSE, ends[0], 0, 0, 0, 0);
+    link = ends[1];
+  }
+  CHECK(758, chained && sys(CROI_SYS_HANDLE_CLOSE, link, 0, 0, 0, 0) == 0);
+  // 200 regions, each inside the one before, are listed without recursion.
+  uint32_t regions[200];
+  uint64_t inner_base = 0, shown[2] = {0, 0};
+  uint32_t inner = s->vmar;
+  int made = 1;
+  for (int i = 0; i < 200; i++) {
+    made &= sys6(CROI_SYS_VMAR_ALLOCATE, inner, 0, PAGE, (uint64_t)&regions[i],
+                 (uint64_t)&inner_base, 0) == 0;
+    inner = regions[i];
+  }
+  CHECK(759, made);
+  CHECK(760, get_info(s->process, CROI_INFO_PROCESS_MAPS, (void *)scratch, 16 * PAGE, shown) == 0 &&
+                 shown[1] >= 202);
+  CHECK(761, sys(CROI_SYS_VMAR_DESTROY, regions[0], 0, 0, 0, 0) == 0);
+  for (int i = 0; i < 200; i++) sys(CROI_SYS_HANDLE_CLOSE, regions[i], 0, 0, 0, 0);
   int found = 0;
   CHECK(519, get_info(s->process, CROI_INFO_PROCESS_MAPS, maps, 16 * PAGE, counts) == 0 && counts[0] >= 3 &&
                  maps[0].type == CROI_INFO_MAPS_TYPE_ASPACE && maps[0].depth == 0 &&
