@@ -111,7 +111,10 @@ struct Mapping {
 struct UserAspaceRecord: ~Copyable {
     var arch: ArchAspace
     let asid: UInt64
-    let lock = SpinLock()
+    /// A blocking lock, as Zircon's VMAR lock is: a long map, unmap or
+    /// protect is a long call, not a CPU held with interrupts masked. Its
+    /// holder stays on its CPU (the TLB flushes are by the current CPU).
+    let lock: Mutex
     var mappings = UniqueArray<Mapping>()
     /// Ext 7 (K15b): the protection keys its JIT reservations hold (bit n:
     /// key n; key 0 is everything else's). Keys are per address space: a
@@ -192,13 +195,18 @@ struct UserAspace: ~Copyable {
             arch.destroyUser()
             throw .outOfMemory
         }
+        guard let lock = Mutex(pinningHolder: ()) else {
+            unsafe heap.free(raw)
+            arch.destroyUser()
+            throw .outOfMemory
+        }
         guard let asid = Asids.allocate() else {  // all in use: NO_MEMORY, Zircon's
             unsafe heap.free(raw)
             arch.destroyUser()
             throw .outOfMemory
         }
         unsafe raw.bindMemory(to: UserAspaceRecord.self, capacity: 1)
-            .initialize(to: UserAspaceRecord(arch: arch, asid: asid))
+            .initialize(to: UserAspaceRecord(arch: arch, asid: asid, lock: lock))
         record = UserAspacePointer(address: UInt64(UInt(bitPattern: raw)))
         record.pointee.arch.owner = record.address  // shootdowns reach its active CPUs only
         #if arch(arm64)
@@ -274,9 +282,6 @@ struct UserAspace: ~Copyable {
                 }
             } catch {
                 throw error
-            }
-            guard record.pointee.mappings.count + record.pointee.regions.count < UserAspaces.entryLimit else {
-                throw .tooMany
             }
             // Ids are never reused, so there is a last one.
             guard record.pointee.nextRegion != .max else { throw .outOfMemory }
@@ -368,12 +373,8 @@ struct UserAspace: ~Copyable {
             let reservation = try region(id)
             guard reservation.reservation, base % KernelLayout.pageSize == 0, reservation.contains(base, size),
                   Jit.allows(rights, key: reservation.jitKey) else { throw .invalidArgument }
-            // Every refusal comes before the old views go (never a hole): a
-            // view that can't be inserted is the only one left to fail.
+            // Every refusal comes before the old views go (never a hole).
             if pointer.pointee.sharedReadOnly, rights != .read { throw .invalidArgument }
-            guard record.pointee.mappings.count + record.pointee.regions.count + 3 <= UserAspaces.entryLimit else {
-                throw .tooMany  // two splits and the view
-            }
             try removeMappings(base, size, collecting: &released)
             try insert(Mapping(base: base, size: size, vmo: pointer, offset: offset, rights: rights,
                                ceiling: ceiling ?? rights.subtracting(.guarded), region: id,
@@ -594,7 +595,6 @@ struct UserAspace: ~Copyable {
     /// VMO reference and listing this address space on the VMO.
     private func insert(_ mapping: Mapping) throws(VmError) {
         if mapping.vmo.pointee.sharedReadOnly, mapping.rights != .read { throw .invalidArgument }
-        guard record.pointee.mappings.count + record.pointee.regions.count < UserAspaces.entryLimit else { throw .tooMany }
         mapping.holder.retain()
         // A mapper before it is mapped, and a contiguous VMO's lent pages
         // (K14f) read in the same locked step: a decommit either sees the
@@ -647,9 +647,6 @@ struct UserAspace: ~Copyable {
         for i in 0..<record.pointee.mappings.count {
             let m = record.pointee.mappings[i]
             guard at > m.base, at < m.base + m.size else { continue }
-            guard record.pointee.mappings.count + record.pointee.regions.count < UserAspaces.entryLimit else {
-                throw .tooMany
-            }
             record.pointee.mappings[i].size = at - m.base
             record.pointee.mapGeneration.add(1, ordering: .releasing)
             m.holder.retain()
@@ -814,11 +811,6 @@ func attributes(_ rights: VmRights, _ cache: CachePolicy, key: UInt8 = 0) -> Map
 }
 
 enum UserAspaces {
-    /// Mappings and regions one address space holds (the walks under its
-    /// lock are linear in them). A QEMU desktop boot stays under 64.
-    static let maxEntries = 16384
-    /// What is enforced: `maxEntries`, lowered by a self-test.
-    nonisolated(unsafe) static var entryLimit = maxEntries
     /// Pages `mapPresent` maps per hold of the lock.
     static let chunk = 64
     static let live = Atomic<Int>(0)
@@ -847,7 +839,10 @@ enum UserAspaces {
             // A pager's page to wait for (K13d), or one to make dirty.
             var paged: (vmo: VmoPointer, offset: UInt64, write: Bool)? = nil
             var stale = false  // K14f: an entry left on a swapped page, removed: again
-            resolved = aspace.pointee.lock.withLock { () -> Bool in
+            // With interrupts masked it can't wait for the lock (its holder may
+            // be the code this fault interrupted): one attempt, and no
+            // resolution if it is held.
+            resolved = aspace.pointee.lock.withLock(waiting: mayBlock) { () -> Bool in
                 var found: Mapping? = nil
                 for i in 0..<aspace.pointee.mappings.count where aspace.pointee.mappings[i].contains(page) {
                     found = aspace.pointee.mappings[i]
@@ -942,7 +937,7 @@ enum UserAspaces {
                     return false
                 }
                 return true
-            }
+            } ?? false
             if stale { continue }
             guard let (vmo, offset, dirtying) = paged else { break }
             defer { vmo.release() }

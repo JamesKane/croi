@@ -34,8 +34,6 @@ The work now is **making it right and bringing it back toward Zircon**:
 - **Zircon is the reference** (`../fuchsia`, pinned in `CLAUDE.md`). Where
   VectraOS and Zircon disagree, Zircon wins; each deliberate difference is
   in `docs/zircon-divergences.md`.
-- **Undecided:** whether an address space's lock becomes a blocking Mutex,
-  as VectraOS did (`docs/backport.md`, "Since the inventory").
 - **Unverified on hardware:** SMMUv2, the SError and watchdog paths, the
   GIC-700 workaround and the IORT named-component sizing. QEMU runs
   everything else.

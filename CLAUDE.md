@@ -135,6 +135,8 @@ Also: `docs/roadmap.md` (order, open items, decisions) and
   `Loans.mutex` outermost; the reclaim registry lock and the timer queue
   locks are leaves. Nothing takes an object lock under the scheduler lock.
 - Nothing calls firmware after ExitBootServices, including deinits.
+- An address space's lock is a blocking Mutex (as Zircon's): never take it
+  under a SpinLock or with interrupts masked (a masked fault only tries it).
 - Never send a waiting IPI (`Ipi.call`) holding the scheduler lock. Code
   that frees or unmaps kernel memory may wait for shootdown acks under
   `vmLock`, so it runs with interrupts on.

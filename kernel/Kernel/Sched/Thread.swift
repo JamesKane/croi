@@ -120,6 +120,10 @@ struct Thread: ~Copyable {
     /// Killed (task_kill): it exits on its way back to user mode, and its
     /// interruptible waits end at once. Blocked in one now.
     var killPending = false
+    /// While above 0 the thread stays on the CPU it is on: it holds a lock
+    /// whose critical section flushes this CPU's TLB (an address space's
+    /// Mutex), and is preemptible all the same. Written by the thread.
+    var migrateDisabled = 0
     /// K13g: a suspension waits for it on its way to user mode; the
     /// syscall it is in may be restarted (a wait woken for a suspension
     /// then sets `suspendRetry`, and the syscall is made again later).
@@ -349,18 +353,79 @@ func kernel_thread_main(_ thread: UInt64) -> Never {
 /// hands the lock straight to the highest-priority waiter, so nothing can
 /// barge in ahead of it. Recursion and deadlock cycles panic. Not for
 /// interrupt context.
+///
+/// A lock made `pinningHolder` keeps its holder on its CPU while held (an
+/// address space's: its critical sections invalidate the TLB of the CPU
+/// they run on, then wait for the others). The holder stays preemptible and
+/// interrupts stay on, so it may wait for a shootdown. Not under a
+/// SpinLock, nor with interrupts masked (`tryLock` is the one call that
+/// is allowed there).
 struct Mutex: ~Copyable {
-    let queue = QueuePointer.allocate()
+    let queue: QueuePointer
+    let pins: Bool
 
-    init() {}
+    init() {
+        queue = QueuePointer.allocate()
+        pins = false
+    }
 
-    func lock() { Scheduler.lockMutex(queue) }
-    func unlock() { Scheduler.unlockMutex(queue) }
+    /// One that pins its holder; nil when there is no memory.
+    init?(pinningHolder: ()) {
+        let queue = QueuePointer.allocateOrNone()
+        guard !queue.isNone else { return nil }
+        self.queue = queue
+        pins = true
+    }
 
-    func withLock<R>(_ body: () -> R) -> R {
+    func lock() {
+        // A blocking lock under a SpinLock, or with interrupts masked, would
+        // hold a CPU (or deadlock one) for as long as its holder is away.
+        let percpu = unsafe UnsafeMutablePointer<PerCpu>(bitPattern: UInt(arch_percpu()))!
+        if unsafe percpu.pointee.spinLocksHeld != 0 { panic("mutex: taken under a spinlock") }
+        if !arch_interrupts_enabled(), Ipi.otherReadyCpus > 0 { panic("mutex: taken with interrupts masked") }
+        // Pinned before it can wait or be given the lock: from here on the
+        // thread stays where it is.
+        if pins { Scheduler.current.pointee.migrateDisabled += 1 }
+        Scheduler.lockMutex(queue)
+    }
+
+    /// One attempt that never blocks (a fault taken with interrupts
+    /// masked): true if the lock is held now.
+    func tryLock() -> Bool {
+        let saved = arch_interrupts_save()
+        defer { arch_interrupts_restore(saved) }
+        if pins { Scheduler.current.pointee.migrateDisabled += 1 }
+        guard Scheduler.tryLockMutex(queue) else {
+            if pins { Scheduler.current.pointee.migrateDisabled -= 1 }
+            return false
+        }
+        return true
+    }
+
+    func unlock() {
+        Scheduler.unlockMutex(queue)
+        if pins { Scheduler.current.pointee.migrateDisabled -= 1 }
+    }
+
+    /// `withLock`, or when `waiting` is false one attempt: nil if the lock
+    /// was held (the caller can't wait).
+    func withLock<R>(waiting: Bool, _ body: () -> R) -> R? {
+        if waiting { lock() } else if !tryLock() { return nil }
+        let result = body()
+        unlock()
+        return result
+    }
+
+    func withLock<R, E: Error>(_ body: () throws(E) -> R) throws(E) -> R {
         lock()
-        defer { unlock() }
-        return body()
+        do {
+            let result = try body()
+            unlock()
+            return result
+        } catch {
+            unlock()
+            throw error
+        }
     }
 
     /// The holder, if any (racy unless the caller is it).

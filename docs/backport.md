@@ -21,6 +21,7 @@ Zircon reference repinned to `986afef0` (CLAUDE.md); every behaviour
 matched so far still holds there (zircon-divergences.md lists them).
 VectraOS moved on after the inventory was read (to `8ca7b924`):
 
+- **D221 — Done in croi (2026-12-11, following Zircon):** the address space's lock is a Mutex that pins its holder (without VectraOS's fast path), and the mapping cap is gone. VectraOS's description follows.
 - **D221, `114b8401` (merged `e80a3b95`): an address space's lock is the
   kernel Mutex**, with a fast path (one word, exchange only; the
   scheduler lock only when contended) and a pin so the holder stays on its

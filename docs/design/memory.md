@@ -258,18 +258,32 @@ A size or offset a program chooses is never summed with checked arithmetic
 parent there (`parentPosition`), and an address space refuses a region once
 its ids, which are never reused, run out.
 
-## Bounded work under the address-space lock
+## The address-space lock is a Mutex
 
-The aspace lock is a SpinLock (interrupts masked), so what runs under it is
-bounded; VectraOS later made it a Mutex (its D221), the larger fix, which
-is a decision for the owner and not taken here.
+Zircon's VMAR lock is a blocking mutex, and so is croi's now (it was a
+SpinLock until 2026-12-11; VectraOS's D221 did the same). A map, unmap or
+protect over a large range is a long call, not a CPU held with interrupts
+masked, and there is no cap on mappings or regions (the 16384 cap that
+stood in for it is gone).
 
-- An address space holds at most `UserAspaces.maxEntries` (16384)
-  mappings and regions; `map`, `allocateRegion`, `mapView` and an unmap
-  that must split are NO_RESOURCES (`VmError.tooMany`) past it. Zircon
-  has no such cap (its VMAR lock is a mutex): a divergence, in
-  zircon-divergences.md. `UserAspaces.entryLimit` is what is enforced,
-  lowered by AspaceReviewSelfTest.
+- `Mutex(pinningHolder:)` (Sched/Thread.swift): priority inheritance and
+  handoff as before, plus `migrateDisabled` on the holder while it holds
+  it. The holder's TLB invalidations are on the CPU it runs on, with a
+  shootdown of the others after; it is preemptible and interrupts stay on,
+  so it may wait for those acks, but the scheduler won't move it (`place`
+  and `mayRun` honour the count). Debug-checked: taking it under a
+  SpinLock, or with interrupts masked once other CPUs take IPIs, panics.
+- A page fault taken with interrupts masked (`mayBlock` false) makes one
+  `tryLock` and fails if the lock is held: its holder may be the code the
+  fault interrupted.
+- Not done as VectraOS did it: its lock has a one-word fast path that
+  never takes the scheduler lock. croi's Mutex takes the scheduler lock
+  per call (as before); that is the first place to look if spawn gets
+  slower on a bench.
+- AspaceMutexSelfTest: interrupts stay on under it, a holder that sleeps
+  with another CPU idle stays on its CPU, a try fails while it is held,
+  and a masked fault under it doesn't resolve.
+
 - A VMO lists each address space once, with its count of mappings
   (`Mapper`), so task stats' distinct count is O(1) (it was cubic in one
   VMO's mappings) and `unmapEverywhere` and the harvest need no

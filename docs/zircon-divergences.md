@@ -26,13 +26,6 @@ page-table split, deferred dispatcher deletion.
 
 ## ABI and syscall packing
 
-- **At most 16384 mappings and regions per address space** — vmar_map,
-  vmar_allocate and an unmap that splits answer NO_RESOURCES past it
-  (Zircon has no cap: its VMAR lock is a mutex, so a long walk doesn't hold
-  a CPU masked). Kind: deliberate, until the address-space lock is a
-  Mutex. Impact: a program mapping more (a QEMU desktop boot stays under
-  64).
-
 - **Direct syscalls, croi's numbers** — user programs call the kernel by
   croi's own syscall numbers (number in rax / x16 / a7) rather than through
   Zircon's vDSO entry points (croi's vDSO has a few functions, such as

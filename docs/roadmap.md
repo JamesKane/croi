@@ -32,9 +32,10 @@ What is open now, in the order to take it:
    then 4 (flaky self-tests and tooling) and 5 (performance; needs a bench,
    and this Mac has no KVM). Open inside the done tiers: heap exhaustion in
    `UniqueArray` growth and the pager's page states (B003).
-2. **A decision for the owner:** an address space's lock as a blocking
-   Mutex (VectraOS's D221), which removes the cap on mappings and the
-   spinlock-held walks. Costs 3% on process spawn there.
+2. **Done 2026-12-11:** an address space's lock is a blocking Mutex, as
+   Zircon's is (VectraOS's D221), and the mapping cap is gone. Still to
+   do from it: a fast path that avoids the scheduler lock, if a bench
+   says spawn pays for it (VectraOS measured 3%).
 3. **The ABI seen from outside:** VectraOS's record of the statuses each
    syscall returns (`cmake/CheckSyscallStatuses.cmake`) and its frozen ABI
    facts. Not ported.

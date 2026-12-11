@@ -988,6 +988,16 @@ enum Scheduler {
         }
     }
 
+    /// One attempt that never blocks: true if the mutex is the caller's now.
+    static func tryLockMutex(_ queue: QueuePointer) -> Bool {
+        locked {
+            let me = cpus[Int(Cpu.current)].current!
+            guard queue.pointee.owner == nil else { return false }
+            addOwned(queue, to: me)
+            return true
+        }
+    }
+
     static func unlockMutex(_ queue: QueuePointer) {
         locked {
             let me = cpus[Int(Cpu.current)].current!
@@ -1291,6 +1301,7 @@ enum Scheduler {
     /// admitted on and no other, whatever its mask and tag say; without one,
     /// a CPU of its mask that takes its tag. `place` finds such a CPU.
     private static func mayRun(_ thread: ThreadPointer, on cpu: Int) -> Bool {
+        if thread.pointee.migrateDisabled > 0 { return thread.pointee.cpu == cpu }  // pinned by a lock it holds
         if let context = thread.pointee.context, context.pointee.cpu >= 0 { return context.pointee.cpu == cpu }
         return thread.pointee.affinity & (1 << UInt64(cpu)) != 0 && takes(cpu, tag(thread))
     }
@@ -1696,6 +1707,7 @@ enum Scheduler {
     /// reservation was admitted on (inherited deadline work stays put).
     /// Fair: the last CPU if idle, else an idle one, else the least loaded.
     private static func place(_ thread: ThreadPointer) -> Int {
+        if thread.pointee.migrateDisabled > 0 { return thread.pointee.cpu }
         if let context = thread.pointee.context, context.pointee.cpu >= 0 { return context.pointee.cpu }
         let last = thread.pointee.cpu
         if thread.pointee.effective.discipline == .deadline, mayRun(thread, on: last) { return last }

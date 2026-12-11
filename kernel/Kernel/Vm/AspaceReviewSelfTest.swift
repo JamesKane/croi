@@ -10,7 +10,6 @@ enum AspaceReviewSelfTest {
     private static var page: UInt64 { KernelLayout.pageSize }
 
     static func run(_ console: Uart) {
-        let limit = UserAspaces.entryLimit
         var step = 0
         do throws(VmError) {
             let a = try UserAspace()
@@ -54,33 +53,6 @@ enum AspaceReviewSelfTest {
             }
 
             step = 3
-            // A cap on mappings and regions: refused past it, room again
-            // after an unmap.
-            UserAspaces.entryLimit = a.mappingCount + a.regionCount + 5
-            defer { UserAspaces.entryLimit = limit }
-            var held = InlineArray<4, UInt64>(repeating: 0)
-            for i in 0..<4 { held[i] = try a.map(shared, size: page, rights: .read) }
-            let wide = try a.map(sparse, size: 3 * page, rights: .read)
-            do throws(VmError) {
-                _ = try a.map(shared, size: page, rights: .read)
-                panic("aspace review: a mapping past the cap")
-            } catch { guard error == .tooMany else { panic("aspace review: the cap's error") } }
-            do throws(VmError) {
-                _ = try a.allocateRegion(size: page)
-                panic("aspace review: a region past the cap")
-            } catch { guard error == .tooMany else { panic("aspace review: the cap's error (region)") } }
-            // A change that splits needs two more; refused whole.
-            try a.unmap(held[0], size: page)  // removing needs no room
-            held[0] = try a.map(shared, size: page, rights: .read)  // and room is back
-            do throws(VmError) {
-                try a.unmap(wide + page, size: page)  // a split and a trim
-                panic("aspace review: a split past the cap")
-            } catch { guard error == .tooMany else { panic("aspace review: the cap's error (split)") } }
-            for i in 0..<4 { try a.unmap(held[i], size: page) }
-            try a.unmap(wide, size: 3 * page)
-            UserAspaces.entryLimit = limit
-
-            step = 4
             // An execute fault on a present device page (the tables never
             // make device memory executable on arm64 and rv64) is refused,
             // not "resolved" for the thread to take again for ever.
