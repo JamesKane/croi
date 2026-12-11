@@ -16,6 +16,45 @@ for Todhchai; its asks on croi so far are covered by existing calls
 early, not bolted on later. Reviewed against the requirements on
 2026-10-09 and re-synced on 2026-10-10.
 
+## Where we are (2026-12-11)
+
+**The roadmap below is finished.** Every milestone, K1 to K15, is done on
+all three architectures, and its consumer (Todhchai) has been deleted, so
+nothing in K1-K15 is forward planning any more. Read what follows as the
+record of why croi is shaped as it is, and of decisions other files cite
+("Budgets against Zircon", "Replacing the Todhchai check"); don't read it
+as a to-do list.
+
+What is open now, in the order to take it:
+
+1. **Backports from VectraOS**, `docs/backport.md`. Severity 1 and 2 are
+   done. Next: severity 3 (wrong results, hardware-only: about 55 rows),
+   then 4 (flaky self-tests and tooling) and 5 (performance; needs a bench,
+   and this Mac has no KVM). Open inside the done tiers: heap exhaustion in
+   `UniqueArray` growth and the pager's page states (B003).
+2. **A decision for the owner:** an address space's lock as a blocking
+   Mutex (VectraOS's D221), which removes the cap on mappings and the
+   spinlock-held walks. Costs 3% on process spawn there.
+3. **The ABI seen from outside:** VectraOS's record of the statuses each
+   syscall returns (`cmake/CheckSyscallStatuses.cmake`) and its frozen ABI
+   facts. Not ported.
+4. **Review croi's own subsystems against VectraOS's classes** (recursion
+   over user-built structures, pointers used after the lock that found
+   them, error paths past a side effect, work a program sizes under a
+   spinlock, a safety net that isn't there). Done for what the backports
+   touched; not for sockets, FIFOs, streams, events and clocks.
+5. **Zircon repin follow-ups:** the bench tree (`../fuchsia-jiri`) is still
+   at the old pin; `docs/zircon-divergences.md` entries are rechecked as
+   they are touched.
+6. **Hardware verification**, when a board is at hand: SMMUv2, the SError
+   and watchdog paths, the GIC-700 workaround, IORT named components.
+7. Small known items: the sampler's user-frame ratio flakes under load
+   (sampler self-test); the budgets in the README were measured under KVM
+   on Linux and haven't been re-run since the backports.
+
+Not planned: the hypervisor, IOB, restricted mode, membarrier (croi has its
+own ktrace/sampler calls), non-UEFI boot.
+
 ## Backports from VectraOS
 
 What croi still needs from VectraOS, by severity: `docs/backport.md`.

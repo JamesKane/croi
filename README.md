@@ -4,73 +4,84 @@
 
 croi (Irish *croí*, "heart") rewrites Fuchsia's Zircon kernel in Embedded
 Swift 6.4. It keeps Zircon's object model, syscall semantics and ABI
-constants, but replaces C++ with Swift's ownership model. The kernel has no
-ARC and no garbage collection. It uses `~Copyable` types, typed throws and
+constants, and replaces C++ with Swift's ownership model. The kernel has no
+ARC and no garbage collection: it uses `~Copyable` types, typed throws and
 `Span`, and every unsafe operation is marked under
 `-strict-memory-safety`. C and assembly are used only where Swift can't be:
 entry code, trap vectors, context switches, user-copy fixups and the
 compiler runtime.
 
-It boots on **amd64, arm64 and rv64** from UEFI with ACPI and runs SMP on
-all three. userboot starts Embedded Swift programs from a Zircon-format
-bootfs, in processes that talk over channels and ports. Its first
-consumer, the Todhchai OS (since deleted), ran on croi natively: its launcher and
-services, devmgr with ACPI and PCI, drivers for virtio devices with
-interrupts and DMA, a file system on virtio-blk, and a framebuffer
-console. Performance targets came from Todhchai and are measured with
-croi's own trace, under KVM on amd64 (a shared machine, so typical
-figures):
+It boots on **amd64, arm64 and rv64** from UEFI with ACPI, runs SMP on all
+three, and starts Embedded Swift programs from a Zircon-format bootfs
+through userboot. Boards and firmware are reached through ACPI only (no
+devicetree), and there is no hypervisor.
 
-| Measurement | Today | Budget |
+## Where it is
+
+The kernel is feature-complete against the plan it was written to: every
+milestone from K1 to K15 is done. croi was built for Todhchai, a native OS
+that ran on it (since deleted) through its launcher, device manager,
+virtio drivers, a file system, a framebuffer console and a desktop's
+kernel needs; those requirements shaped what is here, and `docs/roadmap.md`
+is the record of them.
+
+The work now is **making it right and bringing it back toward Zircon**:
+
+- **Backports from VectraOS**, a fork that kept fixing croi after
+  Todhchai's deletion. `docs/backport.md` lists 125 findings by severity.
+  Severity 1 and 2 (panics, memory unsafety, leaks, hangs) are done but for a few rows it names (heap exhaustion in array growth, one board-only);
+  severity 3 to 5 (wrong results, flaky tests, performance) are open.
+- **Zircon is the reference** (`../fuchsia`, pinned in `CLAUDE.md`). Where
+  VectraOS and Zircon disagree, Zircon wins; each deliberate difference is
+  in `docs/zircon-divergences.md`.
+- **Undecided:** whether an address space's lock becomes a blocking Mutex,
+  as VectraOS did (`docs/backport.md`, "Since the inventory").
+- **Unverified on hardware:** SMMUv2, the SError and watchdog paths, the
+  GIC-700 workaround and the IORT named-component sizing. QEMU runs
+  everything else.
+
+### What it contains
+
+About 40,000 lines of Swift in the kernel, 5,300 lines of assembly (three
+architectures), about 100 lines of C (the compiler runtime and a trace
+shim), and the C headers that define the loader, kernel and user ABIs.
+Boot tests run the kernel's self-tests and 665 user-space checks on every
+architecture.
+
+| Area | State |
+|---|---|
+| Boot | UEFI loader, handoff ABI, KASLR, EL2 drop, ACPI (MADT, SPCR/DBG2, GTDT, PPTT, RHCT, IORT, DMAR, MCFG) |
+| CPU | SMP, IPIs and TLB shootdown, tickless timers, fair + EDF scheduling with priority inheritance and scheduling contexts, CPU reservation, idle and power control |
+| Memory | PMM with page loaning, slab heap, VMOs of every child kind (snapshot, slice, reference, COW), resizable and unbounded VMOs, pager with eviction, accounts, JIT reservations, ASIDs |
+| Objects | Handles and rights, ports, channels, eventpairs, futexes with owners, timers, FIFOs, sockets, streams, counters, timelines, clocks, jobs, processes, threads, exceptions, profiles |
+| Drivers' needs | Resources, physical VMOs, interrupt objects with affinity, MSI/MSI-X, ITS and AIA, BTIs, VT-d, AMD-Vi, SMMUv3 and v2, RISC-V IOMMU, interrupt remapping, SMC |
+| User mode | vDSO and shared pages, user FP/SIMD, SMEP/SMAP/PAN/SUM, PAC and BTI, debugger syscalls |
+| Observability | Per-CPU trace rings with flow ids, tick and PMU sampling, debuglog, a watchdog; crashlog and lockup detection (in scope) are not built |
+
+Not implemented, by choice or not yet: the hypervisor, IOB, restricted
+mode, membarrier, ATS and PRI, two-level SMMUv3 stream tables, amd64
+5-level paging. See `docs/zircon-divergences.md`.
+
+### Budgets
+
+Timings are judged by `tools/bench.py` against this machine's history, and
+each missed budget is checked against Zircon first
+(`tools/zircon-bench`). Figures under KVM on amd64 at the time of the
+last recorded run; a shared machine, so typical, not exact:
+
+| Measurement | Value | Budget |
 |---|---|---|
-| Kernel entry to userboot (self-tests off) | ~77 ms | < 100 ms to the console's first frame |
+| Kernel entry to userboot (self-tests off) | ~77 ms | < 100 ms |
 | Spawn a program until its `main` runs | ~50 µs | < 200 µs |
 | Null syscall | ~33 ns | < 100 ns |
-| `channel_call` round trip, one core, deadline donation | ~1.45 µs | < 1 µs, a hardware target: Zircon measures ~2.2 µs on the same VM |
-| Port wake from another core (median) | ~1.85 µs | < 2 µs (with croi's idle polling under a hypervisor) |
+| `channel_call` round trip, one core, deadline donation | ~1.45 µs | < 1 µs (a hardware target; Zircon measures ~2.2 µs on the same VM) |
+| Port wake from another core (median) | ~1.85 µs | < 2 µs (through idle polling under a hypervisor) |
 | Real-time wake error, p99 | ~26 µs | < 100 µs |
 | Interrupt to the waiting thread (median) | ~12 µs | < 5 µs on hardware |
 | Enabled trace event | ~18 ns | < 30 ns |
 
-The kernel is about 22k lines of Swift and 3.9k lines of assembly (three
-architectures), with about 100 lines of C (the compiler runtime and two
-globals Swift would initialize lazily), plus the C headers that define
-the loader, kernel and user ABIs.
-
-## Progress
-
-**Todhchai's M2 (croi reaches user space) and M3 (native tier 0) are
-done** (2026-10-10). M3 ran Todhchai's services, devmgr, its drivers, a
-file system on virtio-blk and a framebuffer console on croi, with every
-system budget met under KVM, resident memory included (2-2.5 MiB at the
-console against 32 MiB).
-
-**K10, the kernel side of Todhchai's M4 (native desktop v0), is done**
-(2026-10-11): counters and display timelines a compositor waits on,
-wakeups that carry a deadline, overrun ports and CPU reservation, power
-control, and an idle machine that takes no wakeups (Todhchai's idle
-desktop: 0 in 60 s). Bringing M4 up on croi also found and fixed a
-killed thread that ran on until an unrelated interrupt (amd64's SYSCALL
-return skipped the kill check) and long timers firing early under KVM.
-Todhchai has since been deleted; next is the deferred list below.
-
-| Milestone | Scope | Status |
-|---|---|---|
-| K1 | UEFI loader, handoff (bootfs, cmdline, framebuffer, SMBIOS), cache policy | ✅ |
-| K2 | Interrupt controllers, IPIs, TLB shootdown, monotonic clock, tickless timers, topology | ✅ |
-| K3 | Threads, priority inheritance, scheduling contexts, fair + EDF, admission, extended state | ✅ |
-| Trace | Per-CPU rings; `sched`, `irq`, `vm`, `syscall`, `ipc` (flows), `futex` categories; user marks; tick and PMU sampling; per-thread PMU counters | ✅ |
-| K4 | User address spaces, VMOs, regions and views, demand paging, accounts, W^X/JIT | ✅ (COW clones and page loaning later) |
-| K5 | Objects, handles, rights, signals, waits, ports, resources | ✅ |
-| K6 | Syscalls, SMEP/SMAP/PAN/SUM, user copies, vDSO + shared pages, user FP/SIMD | ✅ |
-| K7 | Channels, eventpairs, timers, futexes with owners; jobs, processes, threads, exceptions, job policy | ✅ |
-| K8 | Debuglog, ELF loading, Swift user programs, bootfs + userboot, the M2 exit test and budgets | ✅ |
-| K9 | M3: resources, physical VMOs, firmware data (ZBI items), interrupt objects with affinity, MSI/MSI-X (amd64), BTI without an IOMMU, boot budgets, task and kernel memory stats | ✅ |
-| K10 | M4: counters, display timeline, wakeups that carry a deadline, frame intent, overrun ports, CPU reservation, power control, no idle wakeups, CPU stats | ✅ |
-| Later | IOMMUs (VT-d first), GICv3 ITS and RISC-V IMSIC, FIFOs/sockets/streams, VMO clones, pager, debugger syscalls | ⬜ after M4 |
-
-See [`docs/roadmap.md`](docs/roadmap.md) for the detailed plan and the
-requirement-by-requirement mapping.
+The Mac this tree is now built on has no KVM, so these were not
+re-measured after the VectraOS backports; `tools/bench.py` needs Linux.
 
 ## Relationship to Zircon
 
@@ -121,7 +132,7 @@ What a Zircon user-space program would recognize:
 
 ### Modified or extended
 
-These are additions Todhchai needed. Each was checked against Zircon first.
+These are additions the first consumer needed. Each was checked against Zircon first.
 
 - **Real-time:** admission control that refuses with a reason against a
   per-user budget; capacity-aware EDF on heterogeneous cores; budget
@@ -136,12 +147,12 @@ These are additions Todhchai needed. Each was checked against Zircon first.
 - **Shared read-only pages:** topology, power hints and (later) vblank
   timing, seqlocked and mapped next to the vDSO.
 - **Interrupts:** every IRQ, and each MSI-X vector, has an explicit CPU
-  affinity (`interrupt_set_affinity`). GICv3 ITS and RISC-V AIA MSIs are
-  planned (Zircon's ITS is unimplemented).
+  affinity (`interrupt_set_affinity`). MSIs go through the GICv3 ITS and
+  RISC-V AIA as well as amd64's (Zircon's ITS is unimplemented).
 - **DMA:** BTIs carry a DMA address width, a window of device addresses
   and a memory type, which can only be narrowed; a BTI with no IOMMU is a
-  recorded trust decision. IOMMUs are a core feature to come: VT-d,
-  AMD-Vi, SMMUv3 and the RISC-V IOMMU.
+  recorded trust decision. IOMMUs are core: VT-d, AMD-Vi, SMMUv3 (and
+  v1/v2) and the RISC-V IOMMU, with interrupt remapping.
 - **Firmware data for user space:** ACPI tables, SMBIOS and the GOP
   framebuffer reach drivers as ZBI-format boot data and physical VMOs
   under resources, with no ZBI boot protocol.
@@ -183,8 +194,8 @@ an idle machine's wakeups; then userboot powers the machine off
 a production boot would (`boot-lean` tests that path; on arm64 and rv64
 `boot-lean-icount` runs it with guest time from instruction counts).
 
-Timings are judged separately from correctness, after Todhchai's
-discipline: every budget is printed as a `budget name=... value=...`
+Timings are judged separately from correctness, as the first
+consumer's discipline had it: every budget is printed as a `budget name=... value=...`
 line, and
 
 ```sh
