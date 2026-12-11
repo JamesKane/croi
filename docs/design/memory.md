@@ -263,6 +263,8 @@ driver host's BAR windows):
   with NO_WRITE. Anonymous parents: K14g's aliases.
 - Every VMO record counts its live children (K11a's snapshots too) and
   knows its object (`VmoRecord.object`, cleared by the object's destroy).
+  The object is retained under the VMO's lock: retained after it, a freed
+  object whose address another had taken could have its signal set.
   ZERO_CHILDREN (signal bit 3) is set at wrap, cleared by `childAdded`,
   set again by `childGone` (the child record's last reference: its last
   handle and last mapping); both update the signal under the object's
@@ -380,6 +382,8 @@ syscalls 202-208; vmo.h; Todhchai's page cache and mmap for Taisce):
   reference): waiters wake to BAD_STATE, clean pages are dropped (dirty,
   awaiting-clean and pinned ones stay for writeback), one COMPLETE
   packet. The pager's last handle detaches its VMOs without COMPLETE.
+  The VMO's end reads and retains its source's pager in one hold of the
+  source's lock.
 - Dirty tracking (part 2): `VmoRecord.states` (a PageList: PageDirt
   dirty 1, awaiting clean 2, absent clean) and `modified`. A pager VMO's
   clean pages are mapped read only even through writable mappings (the

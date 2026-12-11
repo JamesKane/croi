@@ -628,23 +628,31 @@ enum Pagers {
     static func vmoGone(_ source: PagerSourcePointer) {
         source.pointee.lock.withLock { source.pointee.vmo = 0 }
         detach(source, vmo: nil, complete: true)
-        let pagerAddress = source.pointee.lock.withLock { source.pointee.pager }
-        if pagerAddress != 0 {
-            let pager = ObjectPointer(address: pagerAddress)
-            if pager.tryRetain() {
-                let removed = PagerPointer(object: pager).pointee.lock.withLock { () -> Bool in
-                    for i in 0..<PagerPointer(object: pager).pointee.sources.count
-                    where PagerPointer(object: pager).pointee.sources[i] == source.address {
-                        _ = PagerPointer(object: pager).pointee.sources.remove(at: i)
-                        return true
-                    }
-                    return false
+        if let pager = retainedPager(source) {
+            let removed = PagerPointer(object: pager).pointee.lock.withLock { () -> Bool in
+                for i in 0..<PagerPointer(object: pager).pointee.sources.count
+                where PagerPointer(object: pager).pointee.sources[i] == source.address {
+                    _ = PagerPointer(object: pager).pointee.sources.remove(at: i)
+                    return true
                 }
-                pager.release()
-                if removed { source.release() }
+                return false
             }
+            pager.release()
+            if removed { source.release() }
         }
         source.release()
+    }
+
+    /// The source's pager, retained, unless it has gone. Read and retained in
+    /// one hold of the source's lock, under which `destroy` zeroes the field
+    /// before it frees the pager.
+    private static func retainedPager(_ source: PagerSourcePointer) -> ObjectPointer? {
+        source.pointee.lock.withLock { () -> ObjectPointer? in
+            let address = source.pointee.pager
+            guard address != 0 else { return nil }
+            let pager = ObjectPointer(address: address)
+            return pager.tryRetain() ? pager : nil
+        }
     }
 
     /// pager_supply_pages after the checks: `pages` (one per page of the

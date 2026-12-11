@@ -222,30 +222,39 @@ enum DiscardState: UInt8 {
     /// it has lent pages (K14f: a slice shares them), checked under the
     /// same lock decommit takes.
     func childAdded(unlessLent: Bool) -> Bool {
-        let object = pointee.lock.withLock { () -> UInt64? in
-            if unlessLent, pointee.lentPages > 0 { return nil }
+        let (counted, object) = pointee.lock.withLock { () -> (Bool, ObjectPointer?) in
+            if unlessLent, pointee.lentPages > 0 { return (false, nil) }
             pointee.children += 1
-            return pointee.object
+            return (true, retainedObjectLocked())
         }
-        guard let object else { return false }
+        guard counted else { return false }
         signalChildren(object)
         return true
     }
 
     /// One went (its last reference): ZERO_CHILDREN set if it was the last.
     func childGone() {
-        let object = pointee.lock.withLock { () -> UInt64 in
+        let object = pointee.lock.withLock { () -> ObjectPointer? in
             pointee.children -= 1
-            return pointee.children == 0 ? pointee.object : 0
+            return pointee.children == 0 ? retainedObjectLocked() : nil
         }
         signalChildren(object)
     }
 
-    /// Sets or clears the object's ZERO_CHILDREN from the count now.
-    private func signalChildren(_ address: UInt64) {
-        guard address != 0 else { return }
-        let object = ObjectPointer(address: address)
-        guard object.tryRetain() else { return }  // on its way out
+    /// The VMO's object, retained, unless it has none or it is going. Lock
+    /// held: the object's destroy clears `object` under it before the memory
+    /// is freed, so what is read here is alive or refused. (object -> vmo is
+    /// the lock order; a retain is only an atomic.)
+    private func retainedObjectLocked() -> ObjectPointer? {
+        guard pointee.object != 0 else { return nil }
+        let object = ObjectPointer(address: pointee.object)
+        return object.tryRetain() ? object : nil
+    }
+
+    /// Sets or clears `object`'s ZERO_CHILDREN from the count now, and
+    /// releases it.
+    private func signalChildren(_ object: ObjectPointer?) {
+        guard let object else { return }
         object.header.lock.withLock {
             let none = pointee.lock.withLock { pointee.children == 0 }
             let bit = UInt32(CROI_VMO_ZERO_CHILDREN)
