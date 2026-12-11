@@ -14,15 +14,15 @@ Reference source: `../fuchsia/zircon/` (port semantics, not C++ structure).
 
 ## Roadmap
 
-`docs/roadmap.md` orders croi's work (K1 handoff + cache policy, K2
-interrupts/IPIs/clock/timers, K3 threads + scheduling contexts, K4 VMM
-phase A, K5 objects, K6 syscalls/vDSO/user SIMD, K7 IPC/processes, K8
-userboot, K9 drivers/DMA/budgets for Todhchai's M3, K10 the desktop's
-needs for its M4) against the needs of Todhchai, croi's first consumer
-(since deleted: its mentions in croi are history, and the files they name
-are gone). Check it before designing a subsystem: several extensions (MSI-capable
-interrupts, IRQ affinity, scheduling contexts, device-local VMOs, shared
-read-only pages) must be designed in from the start.
+`docs/roadmap.md` lists what is left to do, in the order to take it: the
+ABI seen from outside, review of subsystems not yet checked against
+VectraOS's bug classes, open backports (`docs/backport.md`), hardware
+verification, and Zircon pieces not implemented. Milestones K1 to K15
+(and Todhchai, croi's deleted first consumer, whose requirements shaped
+them) are done; their record is in `docs/design/` and in git
+(`git show f40c78c:docs/roadmap.md`). Check the roadmap before designing
+a subsystem. Its "Budgets against Zircon" section holds the bench
+decisions.
 
 Reference source pin: `../fuchsia` at `986afef0555e65e6fd35bf8cc3d6a85f8f134df2`
 (2026-12-11; was `e8b19ec7`, 2026-10-09). Zircon has moved parts of the
@@ -122,7 +122,7 @@ change (new milestones add a section to the file they belong in).
 | `drivers.md` | Resources, firmware boot data, interrupt objects, MSI (x86, ITS, AIA), DMA/BTIs without an IOMMU, SMC calls |
 | `iommu.md` | VT-d (and interrupt remapping), AMD-Vi, SMMUv3, SMMUv1/v2, RISC-V IOMMU, claimed devices' MSIs |
 
-Also: `docs/roadmap.md` (order, open items, decisions) and
+Also: `docs/roadmap.md` (open work, budget decisions) and
 `docs/zircon-divergences.md` (every deliberate difference from Zircon).
 
 ## Rules that cut across subsystems
