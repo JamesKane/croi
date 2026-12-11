@@ -244,3 +244,63 @@ include/profile.h):
   `UserAspace.covers` binary-searches; `ObjectWait.one` returns at once
   if the signals are already set. Channel and port default rights are
   Zircon's (no DUPLICATE; ports no WAIT). -O was worse than -Osize.
+
+## The ABI as a program outside croi's tests sees it
+
+Two checks stand in for what a consumer's own programs used to catch. Both
+come from VectraOS; neither needs a consumer.
+
+### What each call has been seen to return
+
+A boot that runs the self-tests (`croi.selftest` not off) notes, per system
+call, which results it has returned (`SyscallStatuses`,
+kernel/Kernel/User/SyscallStatuses.swift: one atomic mask per call number,
+recorded where a result is written back, so a restarted call counts once)
+and prints the set after the self-tests, as `sysst:` lines. Lean boots
+record nothing. The ctest `syscall-statuses` (after `boot-smoke`, whose
+console `tools/qemu.sh` leaves in `<work>/console.log`) compares the report
+with `tests/syscall-statuses/<arch>.txt` through
+`cmake/CheckSyscallStatuses.cmake` and fails on a result not listed there;
+its output (`ctest -V`) also lists the calls the self-tests never reach and
+those that only ever succeed. After a meant change, boot-smoke and run the
+script with `-DUPDATE=1` (`-DLOG=build/<arch>/qemu/console.log
+-DALLOWED=tests/syscall-statuses/<arch>.txt
+-DHEADER=user/include/croi/syscall.h`); it only adds, so run it after a
+few boots to catch results that depend on timing, and edit by hand to drop
+one.
+
+The lists are what was observed when they were made, so they catch a change
+of behaviour, not behaviour that was already wrong. What they don't see:
+
+- a different one of a call's listed statuses coming back (the self-tests'
+  own assertions are the check for that);
+- the per-item statuses batch calls write to user memory (handle_close_many,
+  object_wait_many and the like);
+- calls that don't return (thread_exit, process_exit), and test_report (5)
+  and test hooks (6), whose results are values;
+- calls made after the report (userboot's and bin/m2's).
+
+Which of two errors wins, and how far a batch goes, are not pinned:
+VectraOS's `PrecedenceChecks` have no croi counterpart yet.
+
+### The frozen ABI facts
+
+`tests/abi/facts-<arch>.txt` lists every constant, structure size,
+alignment, field offset and field size of the headers user space sees
+(`user/include/croi/syscall.h` and the CroiAbi module of
+`kernel/include/module.modulemap`). The ctest `abi-facts`
+(`tools/abi-facts.py`; clang only, no boot) has clang compute them again
+for the three arches and fails on a line that no longer holds and on a
+declaration not listed; `tools/abi-facts.py --add` appends the new ones and
+never changes or removes one. A meant ABI change edits the file by hand,
+which is the point: it shows in review.
+
+Not in the headers, so not frozen there: which argument of a call means
+what (and the packing, such as vmar_map's `handle | options << 32`), how a
+handle value is made up, the numbers the vDSO writes, and the signedness of
+a field. The freeze pins the C side only: several handlers read items with
+their own sizes and offsets rather than the imported types (object_bind,
+handle_duplicate, channel_read and _write items, vmar_map and the vmar
+ranges, the counter_add items, port packets), so a change there passes this
+check and only the user suites can catch it. A rewrite of one should decode
+through the C type.

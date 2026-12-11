@@ -49,6 +49,7 @@ add_library(kernel-swift OBJECT
   Kernel/User/FpSelfTest.swift
   Kernel/User/UserSelfTest.swift
   Kernel/User/SyscallSelfTest.swift
+  Kernel/User/SyscallStatuses.swift
   Kernel/Object/Status.swift
   Kernel/Object/KernelObject.swift
   Kernel/Object/Wait.swift

@@ -189,6 +189,7 @@ enum Syscalls {
         if retry {
             unsafe ExceptionFrame.restartSyscall(&frame.pointee)  // made again once resumed (K13g)
         } else {
+            SyscallStatuses.record(number, result)
             unsafe ExceptionFrame.setSyscallResult(&frame.pointee, UInt64(bitPattern: result))
         }
         Scheduler.preemptIfRequested()

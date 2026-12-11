@@ -17,14 +17,17 @@ Not planned: the hypervisor, IOB, restricted mode, membarrier, non-UEFI
 boot, devicetree. (croi has its own ktrace and sampler calls instead of
 Zircon's.)
 
-## 1. Close the ABI seen from outside
+## 1. The ABI seen from outside: done 2026-12-11, one part left
 
-The one check the deleted `todhchai-check` did that nothing replaces.
+Done: the record of the statuses each syscall returns on the smoke boot
+(`syscall-statuses`, `tests/syscall-statuses`) and the frozen ABI facts
+(`abi-facts`, `tests/abi`); docs/design/user.md, "The ABI as a program
+outside croi's tests sees it", says what each sees and doesn't.
 
-- Port VectraOS's record of the statuses each syscall returns on the smoke
-  boot (`cmake/CheckSyscallStatuses.cmake`) and its frozen ABI facts. A
-  status record sees only the paths the tests take, so it complements the
-  usertest checks, not replaces them.
+Left, from VectraOS's `PrecedenceChecks`: pin which of two errors wins and
+how far a batch goes for handles, ports and binding, channels and tasks
+(a status record sees only paths the tests take, and not which of two
+statuses came back).
 
 ## 2. Review croi's own subsystems against VectraOS's classes
 

@@ -7,7 +7,10 @@ import Fmt
 enum SelfTests {
     nonisolated(unsafe) private(set) static var enabled = true
 
-    static func configure() { enabled = !BootOptions.has("croi.selftest=off") }
+    static func configure() {
+        enabled = !BootOptions.has("croi.selftest=off")
+        SyscallStatuses.configure()
+    }
 }
 
 /// The kernel command line (`\croi\cmdline`), copied out of the handoff

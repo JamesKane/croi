@@ -100,6 +100,11 @@ machine's history:
 - `lib/elf/`  `ElfImage`: ELF parsing and loading (loader, kernel, userboot).
 - `user/`     User space: the runtime (`user/lib/runtime`), headers
               (`user/include`, module `CroiRuntime`), vDSO, test programs.
+- `tests/`    Recorded results the ctest checks compare against:
+              `syscall-statuses/<arch>.txt` (statuses each syscall has
+              returned in the smoke boot) and `abi/facts-<arch>.txt` (the
+              ABI headers' constants, sizes, offsets; only grows). A meant
+              ABI change updates them in the same commit (docs/design/user.md).
 - `ld/image.ld` Shared linker script: one PT_LOAD per permission (W^X).
 - `cmake/`    Toolchain file, per-arch settings, `croi_image()` helper.
 

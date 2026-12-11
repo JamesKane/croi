@@ -74,7 +74,19 @@ set(_fb_dump ${CMAKE_BINARY_DIR}/qemu/framebuffer.ppm)
 add_test(NAME boot-smoke
   COMMAND ${CROI_QEMU} --test "${CROI_BOOT_DONE}" --screendump ${_fb_dump}
           ${CROI_ARCH} ${CROI_ESP_DIR} ${CMAKE_BINARY_DIR}/qemu ${CROI_EDK2_DIR})
-set_tests_properties(boot-smoke PROPERTIES TIMEOUT 120 FIXTURES_SETUP framebuffer)
+set_tests_properties(boot-smoke PROPERTIES TIMEOUT 120 FIXTURES_SETUP "framebuffer;smoke-boot")
+# The statuses the self-tests' programs saw each system call return in that
+# boot are ones recorded for the arch (tests/syscall-statuses): a new one is
+# a change of the ABI as a program outside croi's tests sees it.
+add_test(NAME syscall-statuses
+  COMMAND ${CMAKE_COMMAND} -DLOG=${CMAKE_BINARY_DIR}/qemu/console.log
+          -DALLOWED=${CMAKE_SOURCE_DIR}/tests/syscall-statuses/${CROI_ARCH}.txt
+          -DHEADER=${CMAKE_SOURCE_DIR}/user/include/croi/syscall.h
+          -P ${CMAKE_SOURCE_DIR}/cmake/CheckSyscallStatuses.cmake)
+set_tests_properties(syscall-statuses PROPERTIES FIXTURES_REQUIRED smoke-boot)
+# The ABI headers' constants, sizes and field offsets only grow
+# (tests/abi, tools/abi-facts.py); it needs no boot, and checks every arch.
+add_test(NAME abi-facts COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/abi-facts.py)
 add_test(NAME framebuffer-pixels
   COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check-pixels.py ${_fb_dump}
           0,0,16,48,96 40,30,240,192,32 100,100,16,48,96)

@@ -11,6 +11,7 @@
 # by itself (a guest power-off, or a reset: test runs pass -no-reboot), and
 # fails if it doesn't within the timeout. With
 # --screendump (test mode only) the display is saved as a PPM at that point.
+# A test run also leaves what it printed in <work-dir>/console.log.
 # With --registers-on (test mode only), the first line containing that text
 # prints every CPU's PC and frame-pointer backtrace (qemu-monitor.py): where
 # each CPU is when a lockup is reported. Alternatives are separated by '|'.
@@ -149,8 +150,10 @@ if [[ -n $expect ]]; then
   pid=$vm_PID  # bash unsets vm_PID when the coproc ends
   kaslr_image=()
   status=1
+  exec 3> "$work/console.log"
   while IFS= read -r line <&"${vm[0]}"; do
     printf '%s\n' "$line"
+    printf '%s\n' "$line" >&3
     # KASLR: where the kernel runs, so backtraces can name link addresses.
     if [[ $line =~ kaslr:\ image\ (0x[0-9a-f]+)-(0x[0-9a-f]+),\ link\ (0x[0-9a-f]+) ]]; then
       kaslr_image=("${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}")
@@ -183,7 +186,7 @@ if [[ -n $expect ]]; then
     echo "qemu.sh: '$expect' not seen" >&2
   elif [[ -n $exits ]]; then
     # The rest of the console, until QEMU exits (EOF) or the timeout kills it.
-    while IFS= read -r line <&"${vm[0]}"; do printf '%s\n' "$line"; done
+    while IFS= read -r line <&"${vm[0]}"; do printf '%s\n' "$line"; printf '%s\n' "$line" >&3; done
     wait "$pid" 2>/dev/null && exited=0 || exited=$?
     if (( exited != 0 )); then
       echo "qemu.sh: QEMU didn't exit by itself (status $exited)" >&2

@@ -72,6 +72,12 @@ From VectraOS's component review (its docs/review.md):
   never trapping.
 - What if this changes while the thing is running, queued or waiting?
 
+## Ported: the safety nets (2026-12-11)
+
+VectraOS's record of each syscall's statuses and its frozen ABI facts are in
+croi (`syscall-statuses`, `abi-facts`; docs/design/user.md). Its
+`PrecedenceChecks` (which of two errors wins, how far a batch goes) are not.
+
 ## Not covered by any backport
 
 VectraOS cut or redesigned sockets, FIFOs, streams, events and signals,

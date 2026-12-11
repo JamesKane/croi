@@ -434,6 +434,7 @@ private func runSelfTests(_ console: Uart) {
     ProcessSelfTest.runDeadlineWakeups(console)
     ProcessSelfTest.runExtensions(console)
     ProgramSelfTest.run(console)
+    SyscallStatuses.report(console)
     SelfTestDeadman.disarm()
 }
 
