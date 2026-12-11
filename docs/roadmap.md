@@ -950,7 +950,14 @@ THREAD, VMO, maps, handle table) and the NAME property.
     LAPIC one-shot (count >= 1), stale generations and direct switches
     re-arm correctly. A failure now also prints the sampler's lapses and
     arm failures and Scheduler.dump (each CPU's timers and hardware), to
-    tell a dead timer from a stalled vCPU next time.
+    tell a dead timer from a stalled vCPU next time. Resolved
+    (2026-12-11): on the Mac Studio rv64's boot-aia failed it about one
+    boot in three (18 of 20 samples); the sampler and PMU self-tests now
+    gather in rounds until the samples are seen (design/user.md).
+  - Open: the sampler self-test's user phase can fail its frame ratio
+    (rv64 boot-aia, 2026-12-11, once in 12 runs: 35 samples, 30 with two
+    user frames, under 9 in 10; nothing malformed or foreign). VectraOS
+    has the same check.
   - Second review (2026-10-12, sockets/FIFOs/streams and pager/VMO ops;
     checks 703-712, each fix seen to fail without it except 706, 709,
     710): socket trim freeing unread pages (data lost, socket wedged),

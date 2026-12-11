@@ -100,6 +100,22 @@ thread's stack top.
   has no PMU; KVM on this AMD host covers the AMD backend; the Intel
   backend is unverified until it runs on an Intel machine. QEMU arm64
   counts instructions only with icount, so its tests use cycles.
+- The sampler and PMU self-tests judge state, not how much happens in a
+  fixed time (backported from VectraOS, 2026-12-11). The sampler's
+  kernel and user spinners and the PMU overflow test run in rounds, each
+  with a fresh oneshot trace, counts summed, until the mechanism is seen:
+  20 samples (user: also one taken in a syscall) for the tick sampler, 5
+  and a bystander's one for overflow sampling. A malformed or foreign
+  sample fails at once; otherwise only a 10 s guard (a dead sampler)
+  fails. The pass line reports the sampler's rounds.
+- Their idle checks ask each other CPU through an IPI, while sampling is
+  on, whether it is idle with the timer or counter still armed. Counting
+  every sample off the spinner's CPU failed whenever a background thread
+  ran. The sampler's runs a 3 ms thread on a third CPU first, so one CPU
+  has been armed and then idled.
+- The PMU's per-thread check does a fixed amount of work and ten times
+  it, counted in instructions where the PMU has them: under TCG cycles
+  follow host time, and a spin's cycles came out wrong on a busy host.
 - User threads killed by a fault or exception are logged (cause and PC)
   until K7's exception channels report them.
 - The boot test runs `usertest.S` (per arch) from a VMO: registers kept
