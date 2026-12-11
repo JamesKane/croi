@@ -403,3 +403,8 @@ a program builds (usertest checks 758-761).
   `DeferredDeleter`). An interrupt on that CPU adds to the same list.
 - `PROCESS_MAPS` walks the VMAR tree in one pass with a heap stack of the
   open regions.
+
+A job tree is at most 32 levels below the root (`Processes.rootHeight`,
+Zircon's `kRootJobMaxHeight`; OUT_OF_RANGE past it, usertest check 762):
+`task_kill` still recurses once a level. An exception is offered to every
+handler up the tree; the list is on the heap.

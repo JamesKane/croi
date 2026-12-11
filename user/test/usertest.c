@@ -1057,6 +1057,15 @@ static int64_t exceptions(const startup_t *s) {
   sys(CROI_SYS_HANDLE_CLOSE, channel, 0, 0, 0, 0);
 
   // Order: the process's channel passes it on, the job's takes it.
+  // A job tree is at most 32 deep below the root (Zircon's).
+  uint32_t deep[40], below = s->job;
+  int levels = 0;
+  int64_t refused = 0;
+  while (levels < 40 && (refused = sys(CROI_SYS_JOB_CREATE, below, 0, (uint64_t)&deep[levels], 0, 0)) == 0) {
+    below = deep[levels++];
+  }
+  CHECK(762, levels > 16 && levels <= 32 && refused == ERR_OUT_OF_RANGE);
+  while (levels > 0) sys(CROI_SYS_HANDLE_CLOSE, deep[--levels], 0, 0, 0, 0);
   uint32_t job = 0;
   CHECK(192, sys(CROI_SYS_JOB_CREATE, s->job, 0, (uint64_t)&job, 0, 0) == 0);
   uint32_t job_channel = exception_channel(job);

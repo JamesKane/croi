@@ -175,19 +175,17 @@ enum Exceptions {
 
     /// Handlers in order, each channel retained.
     struct Handlers: ~Copyable {
-        var channels = InlineArray<48, UInt64>(repeating: 0)
-        var kinds = InlineArray<48, UInt32>(repeating: 0)
-        var count = 0
+        var channels = UniqueArray<UInt64>()
+        var kinds = UniqueArray<UInt32>()
+        var count: Int { channels.count }
 
         /// Retains `endpoint` (0: none). The task's lock must be held: it keeps
         /// the owner from replacing the channel, and freeing it, before this has
         /// its reference. Or the caller holds a reference already (`one`).
         mutating func take(_ endpoint: UInt64, _ kind: UInt32) {
-            guard endpoint != 0, count < 48 else { return }
-            guard ObjectPointer(address: endpoint).tryRetain() else { return }
-            channels[count] = endpoint
-            kinds[count] = kind
-            count += 1
+            guard endpoint != 0, ObjectPointer(address: endpoint).tryRetain() else { return }
+            channels.append(endpoint)
+            kinds.append(kind)
         }
 
         /// The exception channel of a thread, process or job.

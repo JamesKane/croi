@@ -32,6 +32,9 @@ struct JobObject: ~Copyable {
     /// Child processes and jobs (not retained: each removes itself).
     var children = UniqueArray<UInt64>()
     var dead = false
+    /// How many levels may still be made below it: the root's is
+    /// `Processes.rootHeight`, each child's one less (Zircon's max_height).
+    var height: UInt32 = 0
     /// The kernel's end of its exception channel (retained), or 0.
     var exceptionChannel: UInt64 = 0
     /// K13g: its debugger channels' kernel ends (retained, at most 32).
@@ -269,22 +272,31 @@ enum Processes {
 
     static func initialize() {
         guard let job = Objects.allocate(JobObject(parent: nil)) else { panic("process: no memory for the root job") }
+        JobPointer(object: job).pointee.height = rootHeight
         rootJob = job
     }
+
+    /// Levels of jobs below the root job (Zircon's kRootJobMaxHeight):
+    /// killing a tree recurses once a level, on a kernel stack.
+    static var rootHeight: UInt32 { 32 }
 
     // MARK: Jobs
 
     static func createJob(parent: ObjectPointer) throws(Status) -> ObjectPointer {
         let parentJob = JobPointer(object: parent)
+        guard parentJob.pointee.height > 0 else { throw .outOfRange }
         parent.retain()
         guard let job = Objects.allocate(JobObject(parent: parent)) else {
             parent.release()
             throw .noMemory
         }
-        let inherited = parent.header.lock.withLock { parentJob.pointee.policy }
-        JobPointer(object: job).pointee.policy = inherited
+        JobPointer(object: job).pointee.height = parentJob.pointee.height - 1
+        // The policy and the reservation are the parent's as it adds the
+        // child: job_set_policy and job_set_cpu_reservation refuse a job with
+        // children, so neither can change after.
         let added = parent.header.lock.withLock { () -> Bool in
             guard !parentJob.pointee.dead else { return false }
+            JobPointer(object: job).pointee.policy = parentJob.pointee.policy
             parentJob.pointee.children.append(job.address)
             JobPointer(object: job).pointee.reservation = parentJob.pointee.reservation
             return true
