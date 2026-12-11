@@ -188,8 +188,13 @@ struct UserAspace: ~Copyable {
             arch.destroyUser()
             throw .outOfMemory
         }
+        guard let asid = Asids.allocate() else {  // all in use: NO_MEMORY, Zircon's
+            unsafe heap.free(raw)
+            arch.destroyUser()
+            throw .outOfMemory
+        }
         unsafe raw.bindMemory(to: UserAspaceRecord.self, capacity: 1)
-            .initialize(to: UserAspaceRecord(arch: arch, asid: Asids.allocate()))
+            .initialize(to: UserAspaceRecord(arch: arch, asid: asid))
         record = UserAspacePointer(address: UInt64(UInt(bitPattern: raw)))
         record.pointee.arch.owner = record.address  // shootdowns reach its active CPUs only
         #if arch(arm64)
@@ -885,6 +890,7 @@ enum Asids {
     nonisolated(unsafe) private static var inUse = InlineArray<4, UInt64>(repeating: 0)
     nonisolated(unsafe) private(set) static var count = 0
     nonisolated(unsafe) private(set) static var flushOnSwitch = false
+    nonisolated(unsafe) private static var last = 0
     private static let lock = SpinLock()
 
     /// Whether a CPU keeps an address space's TLB entries after switching
@@ -901,14 +907,20 @@ enum Asids {
         inUse[0] = 1  // ASID 0: kernel-only tables
     }
 
-    static func allocate() -> UInt64 {
+    /// The next free one after the last handed out, wrapping (Zircon's
+    /// AsidAllocator), or nil if every one is in use.
+    static func allocate() -> UInt64? {
         guard count > 0 else { return 0 }
-        return lock.withLock { () -> UInt64 in
-            for asid in 1..<count where inUse[asid / 64] & (1 << UInt64(asid % 64)) == 0 {
+        return lock.withLock { () -> UInt64? in
+            var asid = last
+            for _ in 1..<count {
+                asid = asid + 1 < count ? asid + 1 : 1
+                guard inUse[asid / 64] & (1 << UInt64(asid % 64)) == 0 else { continue }
                 inUse[asid / 64] |= 1 << UInt64(asid % 64)
+                last = asid
                 return UInt64(asid)
             }
-            panic("aspace: out of ASIDs (recycling by generation comes later)")
+            return nil
         }
     }
 

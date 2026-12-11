@@ -1057,6 +1057,18 @@ static int64_t exceptions(const startup_t *s) {
   sys(CROI_SYS_HANDLE_CLOSE, channel, 0, 0, 0, 0);
 
   // Order: the process's channel passes it on, the job's takes it.
+  // 300 address spaces at once, past what 8-bit IDs can name.
+  uint32_t many[300], vmar = 0;
+  int spaces = 0;
+  int64_t full = 0;
+  while (spaces < 300 &&
+         (full = sys6(CROI_SYS_PROCESS_CREATE, s->job, (uint64_t)"many", 4, 0, (uint64_t)&many[spaces],
+                      (uint64_t)&vmar)) == 0) {
+    sys(CROI_SYS_HANDLE_CLOSE, vmar, 0, 0, 0, 0);
+    spaces++;
+  }
+  CHECK(763, (spaces == 300 && full == 0) || (spaces > 200 && full == -4));  // or NO_MEMORY, no panic
+  while (spaces > 0) sys(CROI_SYS_HANDLE_CLOSE, many[--spaces], 0, 0, 0, 0);
   // A job tree is at most 32 deep below the root (Zircon's).
   uint32_t deep[40], below = s->job;
   int levels = 0;
