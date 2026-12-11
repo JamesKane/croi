@@ -264,10 +264,18 @@ enum DiscardState: UInt8 {
         object.release()
     }
 
+    /// Where byte `offset` of this child is in its parent. A child grown
+    /// past 2^64 less its parent offset sees nothing of its parent there:
+    /// the sum saturates, which is past any VMO's end (it trapped).
+    func parentPosition(_ offset: UInt64) -> UInt64 {
+        let (sum, wrapped) = pointee.parentOffset.addingReportingOverflow(offset)
+        return wrapped ? .max : sum
+    }
+
     /// The physical page holding byte `offset`, committing it (zeroed) if
     /// this is an anonymous VMO and it isn't yet. nil if out of memory.
     func commit(at offset: UInt64) -> UInt64? {
-        if pointee.isAlias { return pointee.parent!.commit(at: pointee.parentOffset + offset) }  // K14g
+        if pointee.isAlias { return pointee.parent!.commit(at: parentPosition(offset)) }  // K14g
         let index = Int(offset / KernelLayout.pageSize)
         switch pointee.kind {
         case .contiguous(let base):
@@ -280,7 +288,7 @@ enum DiscardState: UInt8 {
             // A pager VMO's missing page comes from its pager, and a child
             // reading through to one waits for it too (Pagers.ensure first).
             if pointee.readsFromPager, let parent = pointee.parent, lookup(at: offset) == nil,
-               parent.pagerGap(at: pointee.parentOffset + offset) != nil {
+               parent.pagerGap(at: parentPosition(offset)) != nil {
                 return nil
             }
             return pointee.lock.withLock { () -> UInt64? in
@@ -310,7 +318,7 @@ enum DiscardState: UInt8 {
                 // reused meanwhile).
                 let page = unsafe UnsafeMutableRawPointer(bitPattern: UInt(KernelLayout.physmap(phys)))!
                 let copied = offset < pointee.parentLimit && pointee.parent.map { parent in
-                    parent.withContent(at: pointee.parentOffset + offset) { source in
+                    parent.withContent(at: parentPosition(offset)) { source in
                         guard let source else { return false }
                         unsafe page.copyMemory(from: UnsafeRawPointer(bitPattern: UInt(KernelLayout.physmap(source)))!,
                                                byteCount: Int(KernelLayout.pageSize))
@@ -381,11 +389,11 @@ enum DiscardState: UInt8 {
     /// else (a child) its parent's at the matching offset, recursively; nil
     /// for zero. Past the end: nil.
     func content(at offset: UInt64) -> UInt64? {
-        if pointee.isAlias { return pointee.parent!.content(at: pointee.parentOffset + offset) }  // K14g
+        if pointee.isAlias { return pointee.parent!.content(at: parentPosition(offset)) }  // K14g
         guard offset < pointee.size else { return nil }
         if let own = lookup(at: offset) { return own }
         guard offset < pointee.parentLimit, let parent = pointee.parent else { return nil }
-        return parent.content(at: pointee.parentOffset + offset)
+        return parent.content(at: parentPosition(offset))
     }
 
     /// `content(at:)` (an anonymous VMO's), with the lock of the VMO that
@@ -393,7 +401,7 @@ enum DiscardState: UInt8 {
     /// freed meanwhile. Lock order child -> parent: the caller may hold
     /// a descendant's lock, never an ancestor's.
     func withContent<R>(at offset: UInt64, _ body: (UInt64?) -> R) -> R {
-        if pointee.isAlias { return pointee.parent!.withContent(at: pointee.parentOffset + offset, body) }  // K14g
+        if pointee.isAlias { return pointee.parent!.withContent(at: parentPosition(offset), body) }  // K14g
         switch pointee.kind {
         case .anonymous: break
         case .physical, .contiguous:
@@ -409,7 +417,7 @@ enum DiscardState: UInt8 {
                 if pointee.reclaimable { Reclaim.touch(phys) }
                 result = body(phys)
             } else if offset < pointee.size, offset < pointee.parentLimit, let parent = pointee.parent {
-                up = (parent, pointee.parentOffset + offset)
+                up = (parent, parentPosition(offset))
             } else {
                 result = body(nil)
             }
@@ -421,7 +429,7 @@ enum DiscardState: UInt8 {
 
     /// The physical page holding byte `offset` if committed (no commit).
     func lookup(at offset: UInt64) -> UInt64? {
-        if pointee.isAlias { return pointee.parent!.lookup(at: pointee.parentOffset + offset) }  // K14g
+        if pointee.isAlias { return pointee.parent!.lookup(at: parentPosition(offset)) }  // K14g
         let index = Int(offset / KernelLayout.pageSize)
         switch pointee.kind {
         case .contiguous(let base):
@@ -695,7 +703,7 @@ struct Vmo: ~Copyable {
             let limit = min(source.pointee.size, source.pointee.parentLimit)
             made.pointee.parentLimit = limit > start ? limit - start : 0
             made.pointee.readsFromPager = true
-            link(made, parent: parent, at: source.pointee.parentOffset + start, owner: holder)
+            link(made, parent: parent, at: source.parentPosition(start), owner: holder)
             return Vmo(made: made)
         }
         do throws(VmError) {
@@ -769,7 +777,7 @@ struct Vmo: ~Copyable {
                 }
                 if throughParents, let parent = level.pointee.parent {
                     let through = level.pointee.parentLimit > at ? min(end, level.pointee.parentLimit - at) : 0
-                    next = (parent, level.pointee.parentOffset + at, through)
+                    next = (parent, level.parentPosition(at), through)
                 }
             }
             if failed { throw .outOfMemory }

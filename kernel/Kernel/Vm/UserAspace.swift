@@ -266,6 +266,8 @@ struct UserAspace: ~Copyable {
             } catch {
                 throw error
             }
+            // Ids are never reused, so there is a last one.
+            guard record.pointee.nextRegion != .max else { throw .outOfMemory }
             record.pointee.jitKeys |= 1 << UInt16(key)
             let region = Region(id: record.pointee.nextRegion, base: base, size: size, parent: parent,
                                 reservation: reservation, jit: jit, jitKey: key)

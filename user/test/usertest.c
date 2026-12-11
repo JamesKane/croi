@@ -2035,6 +2035,25 @@ static int64_t dma(const startup_t *s) {
                  bti_pin(first, rw, vmo, 1, 0, PAGE, addrs, &pmt) == 0 &&
                  sys(CROI_SYS_HANDLE_CLOSE, first, 0, 0, 0, 0) == 0 &&
                  sys(CROI_SYS_PMT_UNPIN, pmt, 0, 0, 0, 0) == 0);
+  // A size that would carry an account's charge past 2^64 is refused.
+  uint32_t account = 0, charged = 0, huge = 0;
+  CHECK(756, sys(CROI_SYS_ACCOUNT_CREATE, s->resource, 8 * PAGE, 50 | 75ull << 32, (uint64_t)&account, 0) == 0 &&
+                 sys(CROI_SYS_VMO_CREATE, PAGE, CROI_VMO_CHARGE_TO, (uint64_t)&charged, account, 0) == 0 &&
+                 sys6(CROI_SYS_VMO_OP_RANGE, charged, CROI_VMO_OP_COMMIT, 0, PAGE, 0, 0) == 0);
+  CHECK(757, sys(CROI_SYS_VMO_CREATE_CONTIGUOUS, bti, 0xFFFFFFFFFFFFF000ull, (uint64_t)account << 32,
+                 (uint64_t)&huge, 0) == ERR_NO_MEMORY);
+  sys(CROI_SYS_HANDLE_CLOSE, charged, 0, 0, 0, 0);
+  sys(CROI_SYS_HANDLE_CLOSE, account, 0, 0, 0, 0);
+  // A child's offset plus an offset in it may pass 2^64: it reads as zero.
+  uint32_t high = 0;
+  uint64_t word = 1;
+  uint64_t half = 1ull << 63;
+  CHECK(754, sys(CROI_SYS_VMO_CREATE_CHILD, vmo, CROI_VMO_CHILD_SNAPSHOT_AT_LEAST_ON_WRITE | CROI_VMO_CHILD_RESIZABLE,
+                 half, PAGE, (uint64_t)&high) == 0 &&
+                 sys(CROI_SYS_VMO_SET_SIZE, high, half + 2 * PAGE, 0, 0, 0) == 0);
+  CHECK(755, sys(CROI_SYS_VMO_READ, high, (uint64_t)&word, half, 8, 0) == 0 && word == 0 &&
+                 sys(CROI_SYS_VMO_WRITE, high, (uint64_t)&word, half, 8, 0) == 0 &&
+                 sys(CROI_SYS_HANDLE_CLOSE, high, 0, 0, 0, 0) == 0);
   // Closed without unpinning: quarantined until released.
   CHECK(309, bti_pin(bti, rw, vmo, 1, PAGE, PAGE, addrs, &pmt) == 0 &&
                  sys(CROI_SYS_HANDLE_CLOSE, pmt, 0, 0, 0, 0) == 0 && bti_info(bti).quarantine_count == 1 &&

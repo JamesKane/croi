@@ -81,12 +81,18 @@ struct MemoryAccountRecord: ~Copyable {
         }
     }
 
+    /// Whether `bytes` more fit under the limit, without overflow: `bytes`
+    /// comes from user space. Lock held.
+    private func fitsLocked(_ bytes: UInt64) -> Bool {
+        bytes <= pointee.limit && pointee.charged <= pointee.limit - bytes
+    }
+
     /// Charges `bytes`; false (nothing charged) if it would exceed the limit.
     func charge(_ bytes: UInt64) -> Bool {
         var old: UInt32 = 0, new: UInt32 = 0, now: UInt64 = 0, limit: UInt64 = 0
         var hook: Timers.Callback? = nil, argument: UInt64 = 0, source: UInt64 = 0
         let ok = pointee.lock.withLock { () -> Bool in
-            guard pointee.charged + bytes <= pointee.limit else { return false }
+            guard fitsLocked(bytes) else { return false }
             pointee.charged += bytes
             (old, now, limit) = (pointee.level, pointee.charged, pointee.limit)
             new = settledLocked()

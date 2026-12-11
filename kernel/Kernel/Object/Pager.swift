@@ -232,7 +232,7 @@ extension VmoPointer {
             return pointee.lock.withLock({ zeroStateLocked(offset) }) != nil ? nil : (self, offset)
         }
         guard offset < pointee.parentLimit, let parent = pointee.parent else { return nil }  // K14g
-        return parent.pagerGap(at: pointee.parentOffset + offset)
+        return parent.pagerGap(at: parentPosition(offset))
     }
 
     /// A pager VMO page's state (PageDirt; 0 clean). VMO lock held.

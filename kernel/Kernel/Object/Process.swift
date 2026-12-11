@@ -460,7 +460,7 @@ enum Processes {
         let index = object.header.lock.withLock { () -> UInt32? in
             guard process.pointee.state == .initial || process.pointee.state == .running else { return nil }
             let index = process.pointee.nextThreadIndex
-            process.pointee.nextThreadIndex += 1
+            process.pointee.nextThreadIndex &+= 1  // trace names only
             return index
         }
         guard let index else {

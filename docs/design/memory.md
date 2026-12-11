@@ -249,6 +249,14 @@ The other child kinds, K14g (Vmo.swift `Vmo.snapshot`, `init(sliceOf:)`,
   decommit could hand it a freed, reused page).
 - Mode 17's `child_kinds` (checks 650-660).
 
+## Arithmetic on values from user space
+
+A size or offset a program chooses is never summed with checked arithmetic
+(usertest checks 754-757): an account refuses a charge that would pass
+2^64, a child grown past 2^64 less its parent offset sees nothing of its
+parent there (`parentPosition`), and an address space refuses a region once
+its ids, which are never reused, run out.
+
 ## VMO slices, ZERO_CHILDREN and handle counts (K13a)
 
 VMO slices, ZERO_CHILDREN and handle counts, K13a (Vmo.swift `init(sliceOf:)`,
