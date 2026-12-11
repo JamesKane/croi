@@ -122,6 +122,8 @@ enum AdmissionRefusal: Error, Equatable {
     case cpuOverloaded(cpu: Int)
     /// The account's real-time budget is used up.
     case accountExhausted
+    /// The heap is out (not a refusal: NO_MEMORY).
+    case noMemory
 }
 
 /// A per-user real-time budget (ext 4): the total utilization the
@@ -225,9 +227,10 @@ struct SchedContext: ~Copyable {
     let record: SchedContextPointer
 
     /// A fair context.
-    init(weight: UInt64, reservation: UInt32 = 0) {
-        record = Scheduler.makeContext(.fair(weight: weight), cpu: -1, account: nil, wallUtilization: 0,
-                                       reservation: reservation)
+    init(weight: UInt64, reservation: UInt32 = 0) throws(VmError) {
+        guard let made = Scheduler.makeContext(.fair(weight: weight), cpu: -1, account: nil, wallUtilization: 0,
+                                               reservation: reservation) else { throw .outOfMemory }
+        record = made
     }
 
     /// An admitted deadline reservation, or the reason it was refused.

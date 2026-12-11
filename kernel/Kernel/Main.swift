@@ -410,6 +410,7 @@ private func runSelfTests(_ console: Uart) {
     FpSelfTest.run(console)
     SamplerSelfTest.run(console)
     PmuSelfTest.run(console)
+    HeapFaultSelfTest.run(console)
     #if arch(arm64)
     SmmuV2SelfTest.run(console)
     #endif

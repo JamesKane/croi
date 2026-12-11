@@ -1,4 +1,5 @@
 import CKernel
+import Synchronization
 
 /// The kernel heap. Backed by PMM pages (state `.heap`) reached through the
 /// physmap, like Zircon's.
@@ -57,6 +58,13 @@ let heapLock = SpinLock()
 
     /// `size` bytes aligned to `alignment` (a power of two), or nil.
     mutating func allocate(size: Int, alignment: Int = 16) -> UnsafeMutableRawPointer? {
+        if HeapFaults.fails() { return nil }
+        return unsafe allocateRuntime(size: size, alignment: alignment)
+    }
+
+    /// `allocate` for the Swift runtime (`UniqueBox`, `UniqueArray`), which
+    /// can't report a failure and traps: injected failures pass it by.
+    mutating func allocateRuntime(size: Int, alignment: Int) -> UnsafeMutableRawPointer? {
         unsafe heapLock.withLock { unsafe allocateLocked(size: size, alignment: alignment) }
     }
 
@@ -231,19 +239,47 @@ func posix_memalign(_ memptr: UnsafeMutablePointer<UnsafeMutableRawPointer?>, _ 
     guard alignment >= MemoryLayout<UInt>.size, alignment & (alignment - 1) == 0 else {
         return EINVAL
     }
-    guard let pointer = unsafe heap.allocate(size: size, alignment: alignment) else { return ENOMEM }
+    guard let pointer = unsafe heap.allocateRuntime(size: size, alignment: alignment) else { return ENOMEM }
     unsafe memptr.pointee = pointer
     return 0
 }
 
 @c @implementation
 func malloc(_ size: Int) -> UnsafeMutableRawPointer? {
-    unsafe heap.allocate(size: size)
+    unsafe heap.allocateRuntime(size: size, alignment: 16)
 }
 
 @c @implementation
 func free(_ pointer: UnsafeMutableRawPointer?) {
     if let pointer = unsafe pointer {
         unsafe heap.free(pointer)
+    }
+}
+
+/// The heap-exhaustion self-test's hook: the armed thread's allocations
+/// fail, the `after`th and none other (`HeapFaultSelfTest`).
+enum HeapFaults {
+    private static let thread = Atomic<UInt64>(0)
+    private static let left = Atomic<Int>(0)
+    private static let fired = Atomic<Bool>(false)
+
+    static func arm(after: Int) {
+        left.store(after, ordering: .relaxed)
+        fired.store(false, ordering: .relaxed)
+        thread.store(Scheduler.current.address, ordering: .relaxed)
+    }
+
+    /// Whether an allocation failed since `arm`.
+    static func disarm() -> Bool {
+        thread.store(0, ordering: .relaxed)
+        return fired.load(ordering: .relaxed)
+    }
+
+    static func fails() -> Bool {
+        let armed = thread.load(ordering: .relaxed)
+        guard armed != 0, armed == Scheduler.currentIfAny?.address,
+              left.wrappingSubtract(1, ordering: .relaxed).oldValue == 0 else { return false }
+        fired.store(true, ordering: .relaxed)
+        return true
     }
 }

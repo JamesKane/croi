@@ -13,8 +13,47 @@ struct HandleTableRecord: ~Copyable {
     }
 
     let lock = SpinLock()
-    var slots = UniqueArray<Slot>()
+    var slots = SlotStore()
     var count = 0
+}
+
+/// The slots, grown by doubling from the heap, which can say no (a
+/// `UniqueArray` traps when the heap is out, and a program fills its table).
+@safe struct SlotStore: ~Copyable {
+    private var address: UInt64 = 0
+    private(set) var count = 0
+    private var capacity = 0
+
+    init() {}
+
+    subscript(index: Int) -> HandleTableRecord.Slot {
+        unsafeAddress { unsafe UnsafePointer<HandleTableRecord.Slot>(bitPattern: UInt(address))! + index }
+        unsafeMutableAddress { unsafe UnsafeMutablePointer<HandleTableRecord.Slot>(bitPattern: UInt(address))! + index }
+    }
+
+    /// Adds `slot`; false (nothing changed) if the heap is out.
+    mutating func append(_ slot: HandleTableRecord.Slot) -> Bool {
+        if count == capacity {
+            let grown = max(8, capacity * 2)
+            let size = MemoryLayout<HandleTableRecord.Slot>.stride
+            guard let raw = unsafe heap.allocate(size: grown * size, alignment: 16) else { return false }
+            let slots = unsafe raw.bindMemory(to: HandleTableRecord.Slot.self, capacity: grown)
+            if count > 0 {
+                let old = unsafe UnsafeMutablePointer<HandleTableRecord.Slot>(bitPattern: UInt(address))!
+                unsafe slots.moveInitialize(from: old, count: count)
+                unsafe heap.free(UnsafeMutableRawPointer(old))
+            }
+            address = UInt64(UInt(bitPattern: raw))
+            capacity = grown
+        }
+        unsafe (UnsafeMutablePointer<HandleTableRecord.Slot>(bitPattern: UInt(address))! + count).initialize(to: slot)
+        count += 1
+        return true
+    }
+
+    deinit {
+        if address != 0 { unsafe heap.free(UnsafeMutableRawPointer(bitPattern: UInt(address))!) }
+    }
 }
 
 @safe struct HandleTablePointer {
@@ -31,10 +70,10 @@ struct HandleTable: ~Copyable {
 
     static var maxHandles: Int { 1 << 20 }
 
-    init() {
+    init() throws(Status) {
         guard let raw = unsafe heap.allocate(size: MemoryLayout<HandleTableRecord>.size,
                                              alignment: max(16, MemoryLayout<HandleTableRecord>.alignment)) else {
-            panic("handles: out of memory")
+            throw .noMemory
         }
         unsafe raw.bindMemory(to: HandleTableRecord.self, capacity: 1).initialize(to: HandleTableRecord())
         table = HandleTablePointer(address: UInt64(UInt(bitPattern: raw)))
@@ -85,7 +124,7 @@ struct HandleTable: ~Copyable {
             }
             if index < 0 {
                 guard table.pointee.slots.count < Self.maxHandles else { throw .noResources }
-                table.pointee.slots.append(HandleTableRecord.Slot())
+                guard table.pointee.slots.append(HandleTableRecord.Slot()) else { throw .noMemory }
                 index = table.pointee.slots.count - 1
             }
             table.pointee.slots[index].object = object.address
@@ -239,13 +278,18 @@ struct HandleTable: ~Copyable {
     }
 
     deinit {
-        var handles = UniqueArray<UInt32>()
-        table.pointee.lock.withLock {
-            for i in 0..<table.pointee.slots.count where table.pointee.slots[i].object != 0 {
-                handles.append(Self.value(i, table.pointee.slots[i].generation))
+        // Closed one at a time, from a handle found under the lock: nothing
+        // to allocate while a process dies.
+        while true {
+            let next = table.pointee.lock.withLock { () -> UInt32? in
+                for i in 0..<table.pointee.slots.count where table.pointee.slots[i].object != 0 {
+                    return Self.value(i, table.pointee.slots[i].generation)
+                }
+                return nil
             }
+            guard let handle = next else { break }
+            try? close(handle)
         }
-        for i in 0..<handles.count { try? close(handles[i]) }
         let raw = unsafe UnsafeMutablePointer<HandleTableRecord>(bitPattern: UInt(table.address))!
         unsafe raw.deinitialize(count: 1)
         unsafe heap.free(UnsafeMutableRawPointer(raw))

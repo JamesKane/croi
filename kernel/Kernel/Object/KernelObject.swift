@@ -124,6 +124,16 @@ enum Objects {
         return ObjectPointer(address: UInt64(UInt(bitPattern: raw)))
     }
 
+    /// `allocate` for a record that holds `queue` (made when the value was):
+    /// the queue is freed if there is none or the record can't be had.
+    static func allocate<T: ~Copyable>(_ value: consuming T, queue: QueuePointer) -> ObjectPointer? {
+        guard !queue.isNone, let object = allocate(value) else {
+            queue.deallocate()
+            return nil
+        }
+        return object
+    }
+
     /// Zircon's on_zero_handles: the last handle is gone, though kernel
     /// references may remain.
     static func lastHandleClosed(_ object: ObjectPointer) {

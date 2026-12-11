@@ -159,7 +159,7 @@ enum PmuSelfTest {
             _ = try space.map(code, size: size, at: 0x100_0000, rights: .read | .execute)
             let stack = try Vmo(anonymous: 16 * 1024)
             _ = try space.map(stack, size: 16 * 1024, at: 0x200_0000, rights: .read | .write)
-            let handles = HandleTable()  // a process's, from K7
+            guard let handles = try? HandleTable() else { panic("self-test: out of memory") }  // a process's, from K7
             table = handles.address
             let exit = spawn(Smp.count - 1, user, 0).join()
             guard exit == 0x600D else {

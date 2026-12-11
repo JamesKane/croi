@@ -213,13 +213,11 @@ enum ExtendedState {
 
     // MARK: Areas
 
-    /// A zeroed area of `eagerSize` bytes for a user thread, or 0 if there
-    /// is no state to keep.
-    static func allocate() -> UInt64 {
+    /// A zeroed area of `eagerSize` bytes for a user thread (0 if there is
+    /// no state to keep), or nil if the heap is out.
+    static func allocate() -> UInt64? {
         guard eagerSize > 0 else { return 0 }
-        guard let raw = unsafe heap.allocate(size: eagerSize, alignment: alignment) else {
-            panic("xstate: out of memory for a thread's register state")
-        }
+        guard let raw = unsafe heap.allocate(size: eagerSize, alignment: alignment) else { return nil }
         unsafe raw.initializeMemory(as: UInt8.self, repeating: 0, count: eagerSize)
         #if arch(x86_64)
         // The legacy area's control words at their reset values (XRSTOR

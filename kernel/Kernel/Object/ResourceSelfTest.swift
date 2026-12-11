@@ -14,7 +14,7 @@ enum ResourceSelfTest {
         let liveBefore = Objects.live.load(ordering: .relaxed)
         var rings = 0
         do throws(Status) {
-            let table = HandleTable()
+            let table = try HandleTable()
             Resources.root.retain()
             let root = try table.add(Resources.root, rights: ResourceObject.defaultRights)
             let tracing = try Resources.create(table, parent: root, system: UInt64(CROI_RSRC_SYSTEM_TRACING_BASE))

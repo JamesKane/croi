@@ -184,9 +184,15 @@ enum Pmu {
         let saved = arch_interrupts_save()
         defer { arch_interrupts_restore(saved) }
         let thread = Scheduler.current
-        if thread.pointee.pmu != 0 { stopThread(thread) } else { lock.withLock { users += 1 } }
-        let record = unsafe UnsafeMutablePointer<ThreadCounters>(bitPattern: UInt(thread.pointee.pmu))
-            ?? allocate()
+        let record: UnsafeMutablePointer<ThreadCounters>
+        if let existing = unsafe UnsafeMutablePointer<ThreadCounters>(bitPattern: UInt(thread.pointee.pmu)) {
+            stopThread(thread)
+            unsafe record = existing
+        } else {
+            guard let made = unsafe allocate() else { throw .noMemory }  // before anything is counted
+            lock.withLock { users += 1 }
+            unsafe record = made
+        }
         unsafe record.pointee = state
         thread.pointee.pmu = UInt64(UInt(bitPattern: record))
         startThread(thread)
@@ -242,10 +248,10 @@ enum Pmu {
         }
     }
 
-    private static func allocate() -> UnsafeMutablePointer<ThreadCounters> {
+    private static func allocate() -> UnsafeMutablePointer<ThreadCounters>? {
         guard let raw = unsafe heap.allocate(size: MemoryLayout<ThreadCounters>.size,
                                              alignment: max(MemoryLayout<ThreadCounters>.alignment, 16)) else {
-            panic("pmu: out of memory")
+            return nil
         }
         return unsafe raw.bindMemory(to: ThreadCounters.self, capacity: 1)
     }

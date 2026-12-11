@@ -37,7 +37,7 @@ struct InterruptObject: ~Copyable {
     /// The packet it queues to that port (never allocated when firing).
     let packet: QueuedPacketPointer
     /// The interrupt_wait thread blocks here.
-    let waiters = QueuePointer.allocate()
+    let waiters = QueuePointer.allocateOrNone()
     var signaled = false
     /// The waiting thread, and its handle: closing that cancels the wait.
     var waiter: UInt64 = 0
@@ -128,8 +128,10 @@ enum InterruptObjects {
     private static func make(virtual: Bool, level: Bool, activeLow: Bool,
                              number: UInt32) throws(Status) -> ObjectPointer {
         let packet = try QueuedPacketPointer.allocate(PortPacket(type: PortPacket.interrupt), source: Ports.interruptOwned)
-        guard let object = Objects.allocate(InterruptObject(isVirtual: virtual, level: level, activeLow: activeLow,
-                                                            number: number, packet: packet)) else {
+        let made = InterruptObject(isVirtual: virtual, level: level, activeLow: activeLow, number: number,
+                                   packet: packet)
+        let queue = made.waiters
+        guard let object = Objects.allocate(made, queue: queue) else {
             packet.free()
             throw .noMemory
         }

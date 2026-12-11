@@ -84,7 +84,7 @@ struct PortObject: ~Copyable {
     /// port_queue's packets among them (review fix: they had no bound;
     /// Zircon's limit is `Ports.maxUserPackets`).
     var userQueued = 0
-    let waiters = QueuePointer.allocate()
+    let waiters = QueuePointer.allocateOrNone()
     let bindToInterrupt: Bool
     var interruptHead: UInt64 = 0
     var interruptTail: UInt64 = 0
@@ -120,7 +120,9 @@ enum Ports {
 
     static func create(options: UInt64 = 0) throws(Status) -> ObjectPointer {
         guard options & ~UInt64(CROI_PORT_BIND_TO_INTERRUPT) == 0 else { throw .invalidArgs }
-        guard let object = Objects.allocate(PortObject(bindToInterrupt: options != 0)) else { throw .noMemory }
+        let port = PortObject(bindToInterrupt: options != 0)
+        let queue = port.waiters
+        guard let object = Objects.allocate(port, queue: queue) else { throw .noMemory }
         return object
     }
 

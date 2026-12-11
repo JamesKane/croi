@@ -157,10 +157,10 @@ struct MemoryAccount: ~Copyable {
 
     /// `limit` bytes; pressure at `pressurePercent` of it, re-armed below
     /// 80% of that; critical at `criticalPercent` (0: none).
-    init(limit: UInt64, pressurePercent: UInt64 = 90, criticalPercent: UInt64 = 0) {
+    init?(limit: UInt64, pressurePercent: UInt64 = 90, criticalPercent: UInt64 = 0) {
         guard let raw = unsafe heap.allocate(size: MemoryLayout<MemoryAccountRecord>.size,
                                              alignment: max(16, MemoryLayout<MemoryAccountRecord>.alignment)) else {
-            panic("account: out of memory")
+            return nil
         }
         unsafe raw.bindMemory(to: MemoryAccountRecord.self, capacity: 1)
             .initialize(to: MemoryAccountRecord(limit: limit, warningPercent: pressurePercent,

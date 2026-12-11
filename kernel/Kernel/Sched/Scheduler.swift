@@ -131,7 +131,7 @@ enum Scheduler {
             estimates[cpu] = CoreCapacity.estimate(coreType: CpuTopologies.topology(cpu).coreType)
             biggest = max(biggest, estimates[cpu])
         }
-        let bootstrap = makeRecord(name: "bootstrap", stack: stack, ownsStack: false, entry: nil, argument: 0,
+        let bootstrap = bootRecord(name: "bootstrap", stack: stack, ownsStack: false, entry: nil, argument: 0,
                                    isIdle: false, priority: Thread.defaultPriority, affinity: allCpus, cpu: 0)
         bootstrap.pointee.state = .running
         bootstrap.pointee.detached = true
@@ -142,7 +142,7 @@ enum Scheduler {
         } catch {
             panic("sched: no memory for an idle stack")
         }
-        let idle = makeRecord(name: "idle", stack: idleStack, ownsStack: false, entry: idleEntry, argument: 0,
+        let idle = bootRecord(name: "idle", stack: idleStack, ownsStack: false, entry: idleEntry, argument: 0,
                               isIdle: true, priority: 0, affinity: 1, cpu: 0)
         idle.pointee.savedSp = arch_thread_prepare(idleStack.top, idle.address)
         let saved = arch_interrupts_save()
@@ -163,7 +163,7 @@ enum Scheduler {
     /// A secondary CPU: the code running now becomes its idle thread.
     static func becomeIdle(stack: StackRange) -> Never {
         let me = Int(Cpu.current)
-        let idle = makeRecord(name: "idle", stack: stack, ownsStack: false, entry: nil, argument: 0,
+        let idle = bootRecord(name: "idle", stack: stack, ownsStack: false, entry: nil, argument: 0,
                               isIdle: true, priority: 0, affinity: 1 << UInt64(me), cpu: me)
         idle.pointee.state = .running
         _ = arch_interrupts_save()
@@ -335,16 +335,29 @@ enum Scheduler {
                       _ entry: Thread.Entry, _ argument: UInt64) throws(VmError) -> ThreadHandle {
         guard (0...Thread.maxPriority).contains(priority) else { panic("sched: priority out of range") }
         reapZombies()
-        let stack = try KernelStack().keepForever()
+        let owned = try KernelStack()
         var affinity = allCpus
         if let cpu {
             guard cpu < Smp.count else { panic("sched: spawn on a CPU that doesn't exist") }
             affinity = 1 << UInt64(cpu)
         }
-        let thread = makeRecord(name: name, stack: stack, ownsStack: true, entry: entry, argument: argument,
-                                isIdle: false, priority: priority, affinity: affinity, cpu: Int(Cpu.current))
+        // Everything that can fail before the stack is the thread's (it
+        // is freed with the error otherwise).
+        var area: UInt64 = 0
+        if extendedState {
+            guard let made = ExtendedState.allocate() else { throw .outOfMemory }
+            area = made
+        }
+        let stack = StackRange(base: owned.base, top: owned.top)
+        guard let thread = makeRecord(name: name, stack: stack, ownsStack: true, entry: entry, argument: argument,
+                                      isIdle: false, priority: priority, affinity: affinity, cpu: Int(Cpu.current))
+        else {
+            ExtendedState.free(area)
+            throw .outOfMemory
+        }
+        _ = owned.keepForever()
         thread.pointee.savedSp = arch_thread_prepare(stack.top, thread.address)
-        if extendedState { thread.pointee.extendedState = ExtendedState.allocate() }
+        thread.pointee.extendedState = area
         locked {
             thread.pointee.reservation = reservation
             if let context { attach(thread, context) }
@@ -993,10 +1006,8 @@ enum Scheduler {
     // MARK: Scheduling contexts (ext 2, 3, 4, 8, 10)
 
     static func makeContext(_ profile: Profile, cpu: Int, account: AccountPointer?, wallUtilization: UInt64,
-                            reservation: UInt32) -> SchedContextPointer {
-        guard let raw = unsafe heap.allocate(size: MemoryLayout<SchedContextRecord>.size) else {
-            panic("sched: out of memory for a scheduling context")
-        }
+                            reservation: UInt32) -> SchedContextPointer? {
+        guard let raw = unsafe heap.allocate(size: MemoryLayout<SchedContextRecord>.size) else { return nil }
         unsafe raw.bindMemory(to: SchedContextRecord.self, capacity: 1).initialize(
             to: SchedContextRecord(profile: profile, cpu: cpu, account: account, wallUtilization: wallUtilization,
                                    reservation: reservation))
@@ -1044,8 +1055,15 @@ enum Scheduler {
             return (best, bestWall, nil)
         }
         if let refusal = decision.refusal { throw refusal }
-        return makeContext(.deadline(params), cpu: decision.cpu, account: account,
-                           wallUtilization: decision.wall, reservation: reservation)
+        guard let context = makeContext(.deadline(params), cpu: decision.cpu, account: account,
+                                        wallUtilization: decision.wall, reservation: reservation) else {
+            locked {  // what admission took
+                cpus[decision.cpu].admitted -= decision.wall
+                if let account { account.pointee.used -= params.utilization }
+            }
+            throw .noMemory
+        }
+        return context
     }
 
     static func destroyContext(_ context: SchedContextPointer) {
@@ -1987,12 +2005,23 @@ enum Scheduler {
 
     // MARK: Records
 
-    private static func makeRecord(name: StaticString, stack: StackRange, ownsStack: Bool, entry: Thread.Entry?,
+    /// `makeRecord` at boot, where there is nowhere to fail to.
+    private static func bootRecord(name: StaticString, stack: StackRange, ownsStack: Bool, entry: Thread.Entry?,
                                    argument: UInt64, isIdle: Bool, priority: Int, affinity: UInt64,
                                    cpu: Int) -> ThreadPointer {
+        guard let thread = makeRecord(name: name, stack: stack, ownsStack: ownsStack, entry: entry, argument: argument,
+                                      isIdle: isIdle, priority: priority, affinity: affinity, cpu: cpu) else {
+            panic("sched: out of memory for a thread")
+        }
+        return thread
+    }
+
+    private static func makeRecord(name: StaticString, stack: StackRange, ownsStack: Bool, entry: Thread.Entry?,
+                                   argument: UInt64, isIdle: Bool, priority: Int, affinity: UInt64,
+                                   cpu: Int) -> ThreadPointer? {
         guard let raw = unsafe heap.allocate(size: MemoryLayout<Thread>.size,
                                              alignment: max(16, MemoryLayout<Thread>.alignment)) else {
-            panic("sched: out of memory for a thread")
+            return nil
         }
         unsafe raw.bindMemory(to: Thread.self, capacity: 1).initialize(
             to: Thread(name: name, stack: stack, ownsStack: ownsStack, entry: entry, argument: argument,

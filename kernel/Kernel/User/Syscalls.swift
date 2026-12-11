@@ -140,7 +140,10 @@ enum UserTraps {
             arch_interrupts_enable()
         }
         // Every user thread has FP/SIMD state (K6d), loaded before it runs.
-        if thread.pointee.extendedState == 0 { thread.pointee.extendedState = ExtendedState.allocate() }
+        if thread.pointee.extendedState == 0 {  // user threads have it from spawn: this is a kernel test's
+            guard let area = ExtendedState.allocate() else { panic("xstate: out of memory for a thread's register state") }
+            thread.pointee.extendedState = area
+        }
         if thread.pointee.extendedState != 0 {
             _ = arch_interrupts_save()  // no switch between loading and entering
             unsafe arch_xstate_restore(UnsafeRawPointer(bitPattern: UInt(thread.pointee.extendedState))!)

@@ -235,7 +235,7 @@ enum DeadlineSelfTest {
         cpusUsed.store(0, ordering: .relaxed)
         var handles = UniqueArray<ThreadHandle>(capacity: 2 * Smp.count)
         for _ in 0..<(2 * Smp.count) { handles.append(spawn("ordinary", nil, 16, nil, noteCpu, 0)) }
-        let tagged = SchedContext(weight: Profile.weight(priority: 16), reservation: 7)
+        guard let tagged = try? SchedContext(weight: Profile.weight(priority: 16), reservation: 7) else { panic("deadline self-test: out of memory") }
         let inside = spawn("tagged", nil, 16, tagged.record, reportCpu, 0)
         go.store(true, ordering: .releasing)
         while let handle = handles.popLast() { _ = handle.join() }

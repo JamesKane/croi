@@ -37,8 +37,12 @@ struct FutexRecord {
 
     static func allocate(aspace: UInt64, address: UInt64) -> FutexPointer? {
         guard let raw = unsafe heap.allocate(size: MemoryLayout<FutexRecord>.size, alignment: 16) else { return nil }
+        guard let queue = QueuePointer.tryAllocate() else {
+            unsafe heap.free(raw)
+            return nil
+        }
         unsafe raw.bindMemory(to: FutexRecord.self, capacity: 1)
-            .initialize(to: FutexRecord(aspace: aspace, address: address, queue: QueuePointer.allocate()))
+            .initialize(to: FutexRecord(aspace: aspace, address: address, queue: queue))
         return FutexPointer(address: UInt64(UInt(bitPattern: raw)))
     }
 

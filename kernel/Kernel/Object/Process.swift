@@ -129,7 +129,7 @@ struct ThreadObject: ~Copyable {
     /// K13g: suspensions (tokens) outstanding; parked meanwhile (Debug).
     let suspendCount = Atomic<Int>(0)
     var suspended = false
-    let suspendQueue = QueuePointer.allocate()
+    let suspendQueue = QueuePointer.allocateOrNone()
     /// K13g: while an exception is offered, its report (THREAD_EXCEPTION_REPORT).
     var inException = false
     var exceptionReport = croi_exception_report_t()
@@ -379,11 +379,12 @@ enum Processes {
         } catch {
             throw .noMemory  // `aspace` goes with the error
         }
+        let handles = try HandleTable()  // `aspace` goes with the error
         let record = aspace.record
         record.retain()  // the process's own, kept past teardown for its VMARs
         job.retain()
         let taskId = taskIds.add(1, ordering: .relaxed).newValue & 0xF_FFFF
-        guard let process = Objects.allocate(ProcessObject(job: job, aspace: aspace, handles: HandleTable(),
+        guard let process = Objects.allocate(ProcessObject(job: job, aspace: aspace, handles: handles,
                                                            aspaceRecord: record, vdsoBase: vdso,
                                                            taskId: taskId)) else {
             job.release()
@@ -479,7 +480,9 @@ enum Processes {
             object.release()
             throw .badState
         }
-        guard let thread = Objects.allocate(ThreadObject(process: object, index: index & 0xFFF)) else {
+        let made = ThreadObject(process: object, index: index & 0xFFF)
+        let queue = made.suspendQueue
+        guard let thread = Objects.allocate(made, queue: queue) else {
             object.release()
             throw .noMemory
         }

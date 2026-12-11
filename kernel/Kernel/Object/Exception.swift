@@ -17,7 +17,7 @@ import Synchronization
 
 /// Where the faulting thread waits; shared with the exception object.
 struct ExceptionWait: ~Copyable {
-    let queue = QueuePointer.allocate()
+    let queue = QueuePointer.allocateOrNone()
     var done = false
     var state = UInt32(CROI_EXCEPTION_STATE_TRY_NEXT)
     var strategy = UInt32(CROI_EXCEPTION_STRATEGY_FIRST_CHANCE)
@@ -34,7 +34,12 @@ struct ExceptionWait: ~Copyable {
 
     static func allocate() -> ExceptionWaitPointer? {
         guard let raw = unsafe heap.allocate(size: MemoryLayout<ExceptionWait>.size, alignment: 16) else { return nil }
-        unsafe raw.bindMemory(to: ExceptionWait.self, capacity: 1).initialize(to: ExceptionWait())
+        let wait = ExceptionWait()
+        guard !wait.queue.isNone else {
+            unsafe heap.free(raw)
+            return nil
+        }
+        unsafe raw.bindMemory(to: ExceptionWait.self, capacity: 1).initialize(to: wait)
         return ExceptionWaitPointer(address: UInt64(UInt(bitPattern: raw)))
     }
 

@@ -29,7 +29,7 @@ enum SyscallSelfTest {
             _ = try space.map(stack, size: stackSize, at: stackAt, rights: .read | .write)
 
             // Objects from user mode.
-            let handles = HandleTable()
+            guard let handles = try? HandleTable() else { panic("self-test: out of memory") }
             table = handles.address
             let objects = spawn(user, 0)
             let code0 = objects.join()

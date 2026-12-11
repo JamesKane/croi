@@ -86,6 +86,7 @@ add_library(kernel-swift OBJECT
   Kernel/Object/AccountObject.swift
   Kernel/Object/Timeline.swift
   Kernel/Object/ProcessSelfTest.swift
+  Kernel/Object/HeapFaultSelfTest.swift
   Kernel/Object/VmoObject.swift
   Kernel/Object/ObjectSelfTest.swift
   Kernel/Object/PortSelfTest.swift

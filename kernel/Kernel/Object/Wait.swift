@@ -55,7 +55,11 @@ struct WaitState {
 
     static func allocate() throws(Status) -> WaitStatePointer {
         guard let raw = unsafe heap.allocate(size: MemoryLayout<WaitState>.size) else { throw .noMemory }
-        unsafe raw.bindMemory(to: WaitState.self, capacity: 1).initialize(to: WaitState(queue: QueuePointer.allocate()))
+        guard let queue = QueuePointer.tryAllocate() else {
+            unsafe heap.free(raw)
+            throw .noMemory
+        }
+        unsafe raw.bindMemory(to: WaitState.self, capacity: 1).initialize(to: WaitState(queue: queue))
         return WaitStatePointer(address: UInt64(UInt(bitPattern: raw)))
     }
 

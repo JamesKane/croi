@@ -18,7 +18,7 @@ enum PortSelfTest {
         var overrunPackets = 0
         var overruns: UInt64 = 0
         do throws(Status) {
-            let table = HandleTable()
+            let table = try HandleTable()
             tableAddress = table.address
             let port = try table.add(try Ports.create(), rights: PortObject.defaultRights)
             portHandle = port
@@ -114,7 +114,7 @@ enum PortSelfTest {
             _ = consume context
 
             // Ext 6: memory pressure reports to the port.
-            let account = MemoryAccount(limit: 8 * KernelLayout.pageSize, pressurePercent: 50)
+            guard let account = MemoryAccount(limit: 8 * KernelLayout.pageSize, pressurePercent: 50) else { panic("port self-test: out of memory") }
             try account.bindPressurePort(try table.get(port), key: 0x0E6)
             // Read while the VMO lives: its release is a level change too
             // (K15a), which would update the unread packet to normal.

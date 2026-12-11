@@ -15,7 +15,7 @@ enum AccountSelfTest {
         let freeBefore = pmm.freePages
         var sparseCost: UInt64 = 0
         do throws(VmError) {
-            let account = MemoryAccount(limit: 16 * page, pressurePercent: 75)
+            guard let account = MemoryAccount(limit: 16 * page, pressurePercent: 75) else { panic("account self-test: out of memory") }
             account.setPressureHook(pressure, 0)
             hookCalls.store(0, ordering: .relaxed)
 

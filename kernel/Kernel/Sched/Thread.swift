@@ -293,8 +293,17 @@ struct QueueHead {
     }
 
     func deallocate() {
+        guard address != 0 else { return }  // `none`
         unsafe heap.free(UnsafeMutableRawPointer(bitPattern: UInt(address))!)
     }
+
+    /// What a record built with `allocateOrNone` holds when the heap was
+    /// out: its creator checks and fails NO_MEMORY.
+    static var none: QueuePointer { QueuePointer(address: 0) }
+    var isNone: Bool { address == 0 }
+
+    /// For records a program's call creates: no panic when the heap is out.
+    static func allocateOrNone() -> QueuePointer { tryAllocate() ?? none }
 
     /// `allocate`, nil when the heap is out (for queues made on demand in a
     /// syscall, which then fails NO_MEMORY).

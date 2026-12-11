@@ -81,7 +81,7 @@ struct PagerSource: ~Copyable {
     var completeSent = false
     var ranges = UniqueArray<PageRange>()
     var waiters = UniqueArray<UInt64>()
-    let queue = QueuePointer.allocate()
+    let queue = QueuePointer.allocateOrNone()
 }
 
 @safe struct PagerSourcePointer: Equatable {
@@ -319,10 +319,14 @@ enum Pagers {
             throw error == .invalidArgument ? .invalidArgs : .noMemory
         }
         guard let raw = unsafe heap.allocate(size: MemoryLayout<PagerSource>.size, alignment: 16) else { throw .noMemory }
+        let made = PagerSource(pager: pager.address, pagerKoid: pager.header.koid, vmo: vmo.record.address, port: port,
+                               key: key, trapDirty: trapDirty)
+        guard !made.queue.isNone else {
+            unsafe heap.free(raw)
+            throw .noMemory  // `vmo` goes with the error
+        }
         port.retain()
-        unsafe raw.bindMemory(to: PagerSource.self, capacity: 1).initialize(
-            to: PagerSource(pager: pager.address, pagerKoid: pager.header.koid, vmo: vmo.record.address, port: port,
-                            key: key, trapDirty: trapDirty))
+        unsafe raw.bindMemory(to: PagerSource.self, capacity: 1).initialize(to: made)
         let source = PagerSourcePointer(address: UInt64(UInt(bitPattern: raw)))
         let attached = PagerPointer(object: pager).pointee.lock.withLock { () -> Bool in
             guard pager.header.handleCount.load(ordering: .relaxed) > 0 else { return false }

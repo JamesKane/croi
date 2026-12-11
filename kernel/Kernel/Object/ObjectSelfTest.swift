@@ -15,7 +15,7 @@ enum ObjectSelfTest {
     static func run(_ console: Uart) {
         let liveBefore = Objects.live.load(ordering: .relaxed)
         do throws(Status) {
-            let table = HandleTable()
+            let table = try HandleTable()
             tableAddress = table.address
             let event = try table.add(try EventObject.create(), rights: EventObject.defaultRights)
 

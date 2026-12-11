@@ -26,7 +26,9 @@ enum Accounts {
     /// percent of it (0: off; each at most 100).
     static func create(limit: UInt64, warning: UInt64, critical: UInt64) throws(Status) -> ObjectPointer {
         guard warning <= 100, critical <= 100 else { throw .invalidArgs }
-        let owner = MemoryAccount(limit: limit, pressurePercent: warning, criticalPercent: critical)
+        guard let owner = MemoryAccount(limit: limit, pressurePercent: warning, criticalPercent: critical) else {
+            throw .noMemory
+        }
         let record = owner.record
         record.retain()  // the object's; the owner's goes with it
         _ = consume owner

@@ -258,6 +258,29 @@ A size or offset a program chooses is never summed with checked arithmetic
 parent there (`parentPosition`), and an address space refuses a region once
 its ids, which are never reused, run out.
 
+## A full heap fails the call (NO_MEMORY)
+
+The records a call creates (objects and their wait queues, a process's
+handle table and its slots, a thread's record and register area, a
+scheduling context, an account, a PMU record, futex and exception wait
+records) come from `heap.allocate`, which says no, and every creating call
+answers NO_MEMORY with nothing left behind. `HeapFaultSelfTest` runs each
+with its first, second, ... allocation failing (`HeapFaults`, which spares
+the Swift runtime's `UniqueArray`/`UniqueBox`: they can't report a
+failure) until none fails, and checks the status and the live counts and
+heap bytes. Not covered, and still a panic or trap when the heap is out:
+the growth of a `UniqueArray` (a job's or process's child list, a port's
+watch list, a pager's ranges, exception handlers), a pager VMO's page
+states (`setDirtLocked`), and the boot-time records.
+
+## Uncached VMOs are cleaned after zeroing
+
+A page committed into a VMO whose policy isn't cached, and a contiguous VMO
+made uncached, are zeroed (or copied) through the cached physmap, so they
+are cleaned and invalidated after: otherwise a line written back later
+lands over what a device or the uncached mapping wrote. Checked by reading;
+QEMU's caches are coherent.
+
 ## A large page that can't be split
 
 An unmap or protect of part of a large page in a user address space needs
