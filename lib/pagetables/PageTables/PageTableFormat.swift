@@ -85,7 +85,7 @@ public enum PageTableFormat {
         case .uncached, .device: e |= writeThrough | cacheDisable  // PAT index 3
         }
         if a.global { e |= globalBit }
-        if !a.executable { e |= noExecute }
+        if !a.executable || a.cache == .device { e |= noExecute }  // device memory is never code
         if level < levels - 1 { e |= large }
         return e
     }

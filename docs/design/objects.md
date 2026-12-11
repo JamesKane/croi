@@ -433,3 +433,23 @@ handler up the tree; the list is on the heap.
 - A read that finds a channel's queue empty clears a READABLE a write's
   late set had left (the next write's set was no rise). A request discarded
   by MAY_DISCARD lends its caller's profile to nobody.
+
+## Job signals, policy and profiles after the severity 3 pass (2026-12-11)
+
+- A job starts with NO_JOBS and NO_PROCESSES; each follows the kind of
+  child it has. A process that dies leaves its job's list then (not at
+  its last handle), taking its runtime into the job's sums; a job that was
+  killed is TERMINATED when its last child has gone (`Processes.finish`),
+  then leaves its own parent, up the tree. So a job holding only dead
+  processes accepts job_set_policy and job_set_cpu_reservation again.
+- job_set_policy refuses (NOT_SUPPORTED) a condition no call enforces;
+  WRONG_OBJECT is enforced where a handle's type is wrong. A divergence
+  (zircon-divergences.md).
+- A deadline profile applied to a thread that has one is admitted without
+  counting its old context; a CPU mask alone that leaves out the CPU its
+  deadline was admitted on is NO_RESOURCES (NO_ELIGIBLE_CPU).
+- Edge-triggered async waits fire on a rise of one of their bits, not at
+  any later change of the object; port_cancel of nothing is NOT_FOUND.
+- process_start consumes its argument handle when it fails; vmar_protect
+  refuses option bits that aren't permissions; a fatal page fault's
+  synth_code says NOT_FOUND (nothing mapped) or ACCESS_DENIED.

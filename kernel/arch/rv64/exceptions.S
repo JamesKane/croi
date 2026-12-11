@@ -78,6 +78,7 @@ trap_entry:
     mv      a0, sp
     call    arch_exception
 
+    csrci   sstatus, 2              // SIE off: sepc is written with interrupts masked (arch_exception returns masked today; this keeps it so)
     ld      t0, FRAME_SEPC(sp)
     csrw    sepc, t0
     ld      t0, FRAME_SSTATUS(sp)

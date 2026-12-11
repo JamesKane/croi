@@ -27,10 +27,10 @@ as a to-do list.
 
 What is open now, in the order to take it:
 
-1. **Backports from VectraOS**, `docs/backport.md`. Severity 1 and 2 are
-   done. Next: severity 3 (wrong results, hardware-only: about 55 rows),
-   then 4 (flaky self-tests and tooling) and 5 (performance; needs a bench,
-   and this Mac has no KVM). Open inside the done tiers: heap exhaustion in
+1. **Backports from VectraOS**, `docs/backport.md`. Severity 1, 2 and 3
+   are done (hardware-only rows by reading; B092 needs board rules and is
+   not taken). Next: 4 (flaky self-tests and tooling) and 5 (performance;
+   needs a bench, and this Mac has no KVM). Open inside the done tiers: heap exhaustion in
    `UniqueArray` growth and the pager's page states (B003).
 2. **Done 2026-12-11:** an address space's lock is a blocking Mutex, as
    Zircon's is (VectraOS's D221), and the mapping cap is gone. Still to

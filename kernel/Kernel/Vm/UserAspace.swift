@@ -826,6 +826,8 @@ enum UserAspaces {
     static func handleFault(at virt: UInt64, write: Bool, execute: Bool, protectionKey: Bool = false,
                             mayBlock: Bool = true) -> Bool {
         // A protection-key fault is this thread's PKRU saying no: final.
+        let me = Scheduler.current
+        me.pointee.faultStatus = Status.accessDenied.rawValue  // unless said otherwise below
         guard !protectionKey else {
             Trace.event(CROI_TRACE_VM, UInt16(CROI_TK_FAULT), virt, write ? CROI_VM_FAULT_WRITE : 0)
             return false
@@ -849,6 +851,7 @@ enum UserAspaces {
                 }
                 guard let mapping = found, mapping.rights.contains(.read),
                       !write || mapping.rights.contains(.write), !execute || mapping.rights.contains(.execute) else {
+                    if found == nil { me.pointee.faultStatus = Status.notFound.rawValue }  // nothing mapped there
                     return false
                 }
                 let offset = mapping.offset + (page - mapping.base)

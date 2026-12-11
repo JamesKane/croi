@@ -49,6 +49,10 @@ enum Pmu {
     private static var sbiPmu: UInt64 { 0x504D55 }
     /// Hardware counters the SBI offers (bit per index) and their CSRs.
     nonisolated(unsafe) private static var hardwareMask: UInt64 = 0
+    /// Those that can overflow: the hpmcounters (Sscofpmf's OF bit is in
+    /// mhpmevent, which `cycle` and `instret` lack, so they wrap without an
+    /// interrupt). Sampling's; an event the SBI won't put on one isn't sampled.
+    nonisolated(unsafe) private static var overflowMask: UInt64 = 0
     nonisolated(unsafe) private static var csrs = InlineArray<64, UInt16>(repeating: 0)
     #endif
 
@@ -153,6 +157,7 @@ enum Pmu {
             guard unsafe arch_sbi_call5(sbiPmu, 1, UInt64(index), 0, 0, 0, 0, &value) == 0 else { continue }
             guard value >> 63 == 0 else { continue }  // firmware counter
             hardwareMask |= 1 << UInt64(index)
+            if UInt16(value & 0xFFF) >= 0xC03, UInt16(value & 0xFFF) <= 0xC1F { overflowMask |= 1 << UInt64(index) }
             csrs[index] = UInt16(value & 0xFFF)
         }
         counters = hardwareMask.nonzeroBitCount
@@ -165,7 +170,7 @@ enum Pmu {
                 events |= 1 << event
             }
         }
-        canSample = RiscvIsa.everyHartHas("sscofpmf", acpi)
+        canSample = overflowMask != 0 && RiscvIsa.everyHartHas("sscofpmf", acpi)
         #endif
     }
 
@@ -332,7 +337,7 @@ enum Pmu {
         let percpu = unsafe UnsafeMutablePointer<PerCpu>(bitPattern: UInt(arch_percpu()))!
         guard unsafe percpu.pointee.pmuSamplingCounter == ~0 else { return }
         unsafe percpu.pointee.pmuSamplingCounter = sbiConfigure(sampleConfig, start: true,
-                                                                 initial: 0 &- samplePeriod) ?? ~0
+                                                                 initial: 0 &- samplePeriod, overflowing: true) ?? ~0
         #else
         program(samplingCounter, sampleConfig, from: reload, interrupt: true)
         #endif
@@ -393,7 +398,9 @@ enum Pmu {
         arch_rv_sip_clear(1 << 13)
         let percpu = unsafe UnsafeMutablePointer<PerCpu>(bitPattern: UInt(arch_percpu()))!
         let index = unsafe percpu.pointee.pmuSamplingCounter
-        guard samplePeriod != 0, index != ~0, arch_rv_scountovf() & (1 << index) != 0 else { return }
+        // scountovf is by counter CSR (bit n: hpmcounter n), not by SBI index.
+        guard samplePeriod != 0, index != ~0,
+              arch_rv_scountovf() & (1 << UInt64(csrs[Int(index)] &- 0xC00)) != 0 else { return }
         #endif
         let thread = Scheduler.current
         if !thread.pointee.isIdle, croi_trace_categories() & CROI_TRACE_SAMPLE != 0 {
@@ -402,7 +409,7 @@ enum Pmu {
         #if arch(riscv64)
         sbiStop(index)
         unsafe percpu.pointee.pmuSamplingCounter = sbiConfigure(sampleConfig, start: true,
-                                                                 initial: 0 &- samplePeriod) ?? ~0
+                                                                 initial: 0 &- samplePeriod, overflowing: true) ?? ~0
         #else
         write(samplingCounter, reload)
         #endif
@@ -488,11 +495,18 @@ enum Pmu {
     #elseif arch(riscv64)
     /// Asks the SBI for a hardware counter counting `event` (S and U mode),
     /// optionally starting it at `initial`. Returns its index.
-    private static func sbiConfigure(_ event: UInt64, start: Bool, initial: UInt64 = 0) -> UInt64? {
+    private static func sbiConfigure(_ event: UInt64, start: Bool, initial: UInt64 = 0,
+                                     overflowing: Bool = false) -> UInt64? {
         var index: UInt64 = 0
+        let candidates = overflowing ? overflowMask : hardwareMask
         let clearValue: UInt64 = 2, autoStart: UInt64 = 4
         let flags = clearValue | (start && initial == 0 ? autoStart : 0)
-        guard unsafe arch_sbi_call5(sbiPmu, 2, 0, hardwareMask, flags, event, 0, &index) == 0 else { return nil }
+        guard unsafe arch_sbi_call5(sbiPmu, 2, 0, candidates, flags, event, 0, &index) == 0 else { return nil }
+        // Firmware may ignore the mask (cycles go on `cycle`): not usable for overflow.
+        if overflowing, overflowMask & (1 << index) == 0 {
+            sbiStop(index)
+            return nil
+        }
         if start, initial != 0 {
             var ignored: UInt64 = 0
             guard unsafe arch_sbi_call5(sbiPmu, 3, index, 1, 1, initial, 0, &ignored) == 0 else {  // SET_INIT_VALUE

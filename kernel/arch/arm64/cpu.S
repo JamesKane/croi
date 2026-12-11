@@ -481,7 +481,7 @@ arch_has_poe:
 .globl arch_user_counter_enable
 .type arch_user_counter_enable, %function
 arch_user_counter_enable:
-    mov     x0, #(1 << 1)
+    mov     x0, #(1 << 1 | 1 << 2)      // EL0VCTEN, and EVNTEN: the event stream ends an EL0 wfe
     msr     cntkctl_el1, x0
     mov     x0, #(1 << 12)
     msr     mdscr_el1, x0

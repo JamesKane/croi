@@ -509,3 +509,23 @@ zeroed dummy record until a CPU has its own.
   SPI's EOI whose IROUTER names another CPU, a `dsb sy` and a write of
   ICACTIVER, as Linux's gic_eoi_irq. Untested here (QEMU's GIC doesn't
   match).
+
+## Severity 3 pass (2026-12-11)
+
+- Spin locks (SpinLock, the console lock, timer queue locks, Ipi's busy
+  word) are taken by exchange, not compare-and-swap, and the IPI and
+  syscall counters wrap: LR/SC loops starved neighbours for 18 s on a
+  SpacemiT X60 (by reading; never run there). SpinLock keeps the holder's
+  CPU in a second word.
+- `Smp.count` is published with release after its record; boot waits for
+  every started secondary to take IPIs (after the SMP self-test's gate)
+  before the IPI calls that set up FP/vector, PMU and keys.
+- CPU stats idle_time counts the idle wait in progress (`idleSince`).
+- The sampler carries the rest of a period over an idle stretch (no slack),
+  so bursts shorter than the period are still sampled.
+- rv64 uses Sstc's stimecmp when the SBI has no TIME extension; PMU
+  sampling takes an hpmcounter only (cycle/instret can't overflow) and
+  reads scountovf by CSR. arm64: SCTLR_EL1.nTWE set and CNTKCTL.EVNTEN, so
+  EL0 wfe works; PMCR.LP cleared; the SMMUv3 STE is updated without being
+  invalidated and a command is published behind a barrier.
+- Reboot waits up to 10 s for the debuglog.

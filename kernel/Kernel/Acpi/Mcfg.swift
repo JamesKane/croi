@@ -35,9 +35,11 @@ enum Mcfg {
     /// ECAM window covers it.
     static func requesterId(_ physical: UInt64) -> UInt16? {
         for i in 0..<count {
+            // MCFG's base is bus 0's address, whatever the window's first bus.
+            let first = windows[i].base + UInt64(windows[i].startBus) << 20
             let size = (UInt64(windows[i].endBus) - UInt64(windows[i].startBus) + 1) << 20
-            guard physical >= windows[i].base, physical - windows[i].base < size else { continue }
-            return UInt16(truncatingIfNeeded: UInt64(windows[i].startBus) << 8 + ((physical - windows[i].base) >> 12))
+            guard physical >= first, physical - first < size else { continue }
+            return UInt16(truncatingIfNeeded: UInt64(windows[i].startBus) << 8 + ((physical - first) >> 12))
         }
         return nil
     }
@@ -46,7 +48,7 @@ enum Mcfg {
     static func configSpace(segment: UInt16, deviceId: UInt16) -> UInt64? {
         let bus = UInt8(deviceId >> 8)
         for i in 0..<count where windows[i].segment == segment && windows[i].startBus <= bus && bus <= windows[i].endBus {
-            return windows[i].base + (UInt64(deviceId) - UInt64(windows[i].startBus) << 8) << 12
+            return windows[i].base + UInt64(deviceId) << 12  // from bus 0's base
         }
         return nil
     }
@@ -62,10 +64,15 @@ enum Pci {
     /// Bus `bus`'s configuration space (kernel virtual), or nil.
     private static func bus(_ bus: Int) -> UInt64? {
         guard Mcfg.count > 0 else { return nil }
-        let window = Mcfg.windows[0]
-        guard bus >= Int(window.startBus), bus <= Int(window.endBus) else { return nil }
+        var found: Mcfg.Window? = nil
+        for i in 0..<Mcfg.count where Mcfg.windows[i].segment == 0 && bus >= Int(Mcfg.windows[i].startBus)
+            && bus <= Int(Mcfg.windows[i].endBus) {
+            found = Mcfg.windows[i]
+            break
+        }
+        guard let window = found else { return nil }
         if let mapped = lock.withLock({ buses[bus] == 0 ? nil : buses[bus] }) { return mapped }
-        let physical = window.base + UInt64(bus - Int(window.startBus)) << 20
+        let physical = window.base + UInt64(bus) << 20  // MCFG's base is bus 0's
         guard let mapped = try? kernelAspace.mapPhysical(physical, size: 1 << 20,
                                                          MapAttributes(cache: .device, global: true), shared: true) else {
             return nil

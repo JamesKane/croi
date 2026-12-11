@@ -134,6 +134,8 @@ extension croi_uart_t {
 /// after 10^8 spins and writes anyway (the holder may be halted).
 enum ConsoleLock {
     private static let holder = Atomic<UInt32>(0)
+    /// 1 while held, taken by exchange (not LR/SC: see SpinLock).
+    private static let taken = Atomic<UInt32>(0)
     /// The last write didn't end its line (lock held).
     nonisolated(unsafe) static var lineOpen = false
     nonisolated(unsafe) static var lastWriter: UInt32 = 0
@@ -144,7 +146,8 @@ enum ConsoleLock {
         var owned = false
         if holder.load(ordering: .relaxed) != me {
             for _ in 0..<100_000_000 {
-                if holder.compareExchange(expected: 0, desired: me, ordering: .acquiring).exchanged {
+                if taken.load(ordering: .relaxed) == 0, taken.exchange(1, ordering: .acquiring) == 0 {
+                    holder.store(me, ordering: .relaxed)
                     owned = true
                     break
                 }
@@ -153,7 +156,10 @@ enum ConsoleLock {
         }
         let result = body()
         lastWriter = me - 1
-        if owned { holder.store(0, ordering: .releasing) }
+        if owned {
+            holder.store(0, ordering: .relaxed)
+            taken.store(0, ordering: .releasing)
+        }
         arch_interrupts_restore(saved)
         return result
     }

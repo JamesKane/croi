@@ -510,6 +510,9 @@ enum Pagers {
         let deadline = Clock.now() + overtime
         var ending = Thread.WaitResult.woken
         Scheduler.locked {
+            let thread = Scheduler.current
+            thread.pointee.pagerWait = true
+            defer { thread.pointee.pagerWait = false }
             while unsafe me.pointee.status.load(ordering: .acquiring) == 1 {
                 let result = Scheduler.block(on: source.pointee.queue, deadline: deadline, interruptible: true)
                 if result != .woken {

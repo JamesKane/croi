@@ -115,9 +115,17 @@ enum Resources {
         var resource = ResourceObject(kind: kind, base: base, size: size, flags: flags)
         for i in 0..<min(name.count, 31) { resource.name[i] = name[i] }
         guard let object = Objects.allocate(resource) else { throw .noMemory }
+        // MMIO grants are whole pages (`validate`), so exclusivity is tested on
+        // whole pages too: two holders of sub-page ranges, one exclusive,
+        // could otherwise map the same register page.
+        let granule: UInt64 = kind == UInt32(CROI_RSRC_KIND_MMIO) ? KernelLayout.pageSize : 1
+        let low = base & ~(granule - 1)
+        let high = (base + size + granule - 1) & ~(granule - 1)
         let conflict = resourceLock.withLock { () -> Bool in
-            for i in 0..<live.count where live[i].kind == kind && live[i].base < base + size
-                && base < live[i].base + live[i].size && (exclusive || live[i].exclusive) {
+            for i in 0..<live.count where live[i].kind == kind
+                && live[i].base & ~(granule - 1) < high
+                && low < (live[i].base + live[i].size + granule - 1) & ~(granule - 1)
+                && (exclusive || live[i].exclusive) {
                 return true
             }
             live.append(Entry(kind: kind, base: base, size: size, exclusive: exclusive, object: object.address))

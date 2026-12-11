@@ -664,3 +664,19 @@ resource.h, UserAspace.taskStats, Kernel/Object/KernelMemory.swift):
 - ZERO on a child or pager VMO makes a page per step: it stops for a kill
   and fails NO_MEMORY on a page it can't make (it ignored both).
 - `Pmm.pageCounts` takes the PMM lock 16384 pages at a time.
+
+## Severity 3 pass (2026-12-11)
+
+- A child's parent limit is clamped to its parent's end at creation and
+  lowered, never raised, by its own shrink; commit doesn't wait for the
+  pager below it past the limit. (A parent shrinking under a child is not
+  followed: no child list.)
+- vmo_set_cache_policy checks and changes in one lock hold; ZERO on a plain
+  VMO zeroes in place when a pin appears between the look and the decommit;
+  pager_supply_pages rechecks the size; bti_pin counts itself in flight,
+  reads the BTI's properties once and asks the pager again (up to 8 times)
+  when a page was evicted before the pin.
+- Code written for user mode (the vDSO, test programs) goes through
+  `Vmo.writeCode`, which syncs the instruction cache. Device memory is
+  never executable on amd64. MMIO resource exclusivity is by whole pages.
+  ECAM addresses are from MCFG's bus-0 base.

@@ -68,7 +68,7 @@ enum Ipi {
         let saved = arch_interrupts_save()
         defer { arch_interrupts_restore(saved) }
 
-        while !busy.compareExchange(expected: false, desired: true, ordering: .acquiring).exchanged {
+        while busy.exchange(true, ordering: .acquiring) {  // an exchange, not LR/SC (SpinLock)
             drainThisCpu()
             arch_spin_pause()
         }
@@ -176,11 +176,11 @@ enum Ipi {
         let pending = unsafe percpu.pointee.ipiPending.exchange(0, ordering: .acquiring)
         if pending & call != 0, let function {
             function(argument)
-            remaining.subtract(1, ordering: .releasing)
+            remaining.wrappingSubtract(1, ordering: .releasing)
         }
         if pending & report != 0 { unsafe reportHere(percpu) }
         if pending & stop != 0 {
-            stopped.add(1, ordering: .releasing)
+            stopped.wrappingAdd(1, ordering: .releasing)
             arch_halt()
         }
         if pending & reschedule != 0 {

@@ -26,8 +26,8 @@
 #define SCTLR_I   (1 << 12)
 #define SCTLR_WXN (1 << 19)
 
-// SCTLR_EL1 RES1 bits (ARMv8.0) with everything else off, MMU included.
-#define SCTLR_EL1_MMU_OFF 0x30d00800
+// SCTLR_EL1 RES1 bits (ARMv8.0) and nTWE (bit 18: EL0 wfe doesn't trap, as Swift's contended Mutex uses it), everything else off, MMU included.
+#define SCTLR_EL1_MMU_OFF 0x30d40800
 
 // HCR_EL2: EL1 is AArch64 (RW). Everything else clear: no stage 2, no
 // traps, interrupts routed to EL1, E2H/TGE off.

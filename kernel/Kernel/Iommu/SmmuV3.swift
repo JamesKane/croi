@@ -139,9 +139,10 @@ enum SmmuV3 {
         do throws(Status) {
             try unit.pointee.lock.withLock { () throws(Status) in
                 let entry = unsafe unit.entry(sid)
-                // Break, then make: invalid while the other words change.
-                unsafe entry.pointee = 0
-                try unit.syncEntryLocked(sid)
+                // Not break-then-make: a device already doing DMA (firmware
+                // scan-out, through a bypass entry) would meet an invalid one
+                // (C_BAD_STE). The words the old config ignores change first,
+                // then word 0 (config, CD pointer, valid) in one 64-bit store.
                 unsafe (entry + 1).pointee = unit.pointee.coherent ? (1 << 2 | 1 << 4 | 3 << 6) : 0  // CD fetch attributes
                 unit.flushTables(unit.pointee.streamTable + UInt64(sid) * 64, 64)
                 unsafe entry.pointee = (context & ~0x3F) | 0b101 << 1 | 1  // S1 translate, one CD, valid
@@ -579,6 +580,7 @@ struct SmmuUnit: ~Copyable {
         unsafe at[0] = word0
         unsafe at[1] = word1
         flushTables(pointee.commandQueue + index * 16, 16)
+        arch_device_write_barrier()  // the command is in memory before the SMMU is told
         pointee.commandProducerValue = next
         write32(SmmuV3.commandProducer, next)
     }

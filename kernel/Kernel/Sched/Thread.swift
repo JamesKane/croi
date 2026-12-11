@@ -120,6 +120,12 @@ struct Thread: ~Copyable {
     /// Killed (task_kill): it exits on its way back to user mode, and its
     /// interruptible waits end at once. Blocked in one now.
     var killPending = false
+    /// Blocked waiting for a pager (a fault, or a pin, range op or memory
+    /// access in the middle of a syscall): thread info says so. Scheduler lock.
+    var pagerWait = false
+    /// Why the last page fault it took was not resolved (a Status raw value):
+    /// a fatal page fault exception reports it as its synth_code, as Zircon does.
+    var faultStatus: Int32 = 0
     /// While above 0 the thread stays on the CPU it is on: it holds a lock
     /// whose critical section flushes this CPU's TLB (an address space's
     /// Mutex), and is preemptible all the same. Written by the thread.

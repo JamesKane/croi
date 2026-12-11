@@ -55,7 +55,9 @@ enum HardwareDebug {
     /// At a switch to `next` on CPU `me` (scheduler lock held): its debug
     /// state loaded, or whatever the last thread left cleared.
     static func switchTo(_ next: ThreadPointer, loaded: inout Bool) {
-        guard let s = unsafe state(next), next.pointee.aspace != nil else {
+        // Any thread with debug state: one written at THREAD_STARTING is loaded
+        // at its first switch-in, before it has bound its address space.
+        guard let s = unsafe state(next) else {
             guard loaded else { return }
             #if arch(x86_64)
             arch_debug_write(7, 0x400)  // every breakpoint off

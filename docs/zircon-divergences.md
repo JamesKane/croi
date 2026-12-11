@@ -318,3 +318,11 @@ page-table split, deferred dispatcher deletion.
 - Display system resource (base 16).
 - Memory accounts and pressure packets (ext 6) — kernel-only today.
 - `croi.kill_watch=1` — lockup report after task_kill.
+
+- **job_set_policy refuses a condition nothing enforces** (VMAR_WX and the
+  numbers past NEW_PAGER that no call checks) with NOT_SUPPORTED; Zircon
+  accepts them. Kind: deliberate (a policy that silently does nothing is
+  worse). Impact: none until a call enforces one.
+- **A fatal page fault's synth_code** is NOT_FOUND or ACCESS_DENIED only;
+  Zircon reports the pager's or the VMM's own status for other causes.
+  Kind: gap. Impact: a debugger can't tell an out-of-memory fault.

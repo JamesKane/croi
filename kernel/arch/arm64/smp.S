@@ -10,7 +10,7 @@
 
 #include "smp.h"
 
-#define SCTLR_EL1_MMU_OFF 0x30d00800
+#define SCTLR_EL1_MMU_OFF 0x30d40800
 #define HCR_EL2_RW        (1 << 31)
 #define SPSR_EL1H_MASKED  0x3c5
 

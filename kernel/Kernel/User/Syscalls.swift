@@ -58,7 +58,9 @@ enum UserTraps {
         let type = unsafe ExceptionFrame.exceptionType(frame.pointee)
         unsafe HardwareDebug.trapped(frame)  // DR6 / a watchpoint's FAR, before interrupts (K13g)
         arch_interrupts_enable()
-        let disposition = unsafe Exceptions.raise(type, frame: frame)
+        let fault = type == UInt32(CROI_EXCP_FATAL_PAGE_FAULT)
+        let disposition = unsafe Exceptions.raise(type, frame: frame,
+                                                  synthCode: fault ? UInt32(bitPattern: Scheduler.current.pointee.faultStatus) : 0)
         _ = arch_interrupts_save()
         switch disposition {
         case .resume:
@@ -173,7 +175,7 @@ enum Syscalls {
         let number = unsafe ExceptionFrame.syscallNumber(frame.pointee)
         var a = InlineArray<6, UInt64>(repeating: 0)
         for i in 0..<6 { a[i] = unsafe ExceptionFrame.syscallArgument(frame.pointee, i) }
-        count.add(1, ordering: .relaxed)
+        count.wrappingAdd(1, ordering: .relaxed)
         Trace.event(CROI_TRACE_SYSCALL, UInt16(CROI_TK_SYSCALL_ENTER), number, a[0])
         let me = Scheduler.current
         me.pointee.restartable = restartable(number)
