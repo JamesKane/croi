@@ -116,6 +116,10 @@ thread's stack top.
 - The PMU's per-thread check does a fixed amount of work and ten times
   it, counted in instructions where the PMU has them: under TCG cycles
   follow host time, and a spin's cycles came out wrong on a busy host.
+- The sampler's user stack walk adds the frame-record offset with
+  wrapping arithmetic: the frame pointer is the user's, any value at all,
+  and on rv64 (offset -16) one near 2^63 trapped the kernel (backported
+  from VectraOS, 2026-12-11). UserCopy refuses what isn't the user's.
 - User threads killed by a fault or exception are logged (cause and PC)
   until K7's exception channels report them.
 - The boot test runs `usertest.S` (per arch) from a VMO: registers kept
