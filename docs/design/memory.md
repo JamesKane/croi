@@ -258,6 +258,18 @@ A size or offset a program chooses is never summed with checked arithmetic
 parent there (`parentPosition`), and an address space refuses a region once
 its ids, which are never reused, run out.
 
+## A large page that can't be split
+
+An unmap or protect of part of a large page in a user address space needs
+a table to split it, and with none to be had clears the whole page instead
+(Zircon's ENLARGE) and widens its shootdown to cover it; its other pages
+fault back in (physical and contiguous ones too, through `commit`). So user
+unmap and protect fail for no want of memory: no entry is left that no
+mapping knows, no writable one under read-only rights, and
+`unmapEverywhere` has nothing to panic about. The kernel's own tables
+can't refault and still fail. `ArchAspace.failTables` is the self-test's
+hook (the aspace self-test fails one table for a protect and an unmap).
+
 ## Child chains have no limit (Zircon's)
 
 A program can make a child of a child of a child without end, so nothing

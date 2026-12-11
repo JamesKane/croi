@@ -21,6 +21,7 @@ enum AspaceSelfTest {
         do throws(VmError) {
             let a = try UserAspace(), b = try UserAspace()
             let rw = MapAttributes(writable: true)
+            let ro = MapAttributes()
             try a.map(virt: at, phys: pageA, size: KernelLayout.pageSize, rw)
             try b.map(virt: at, phys: pageB, size: KernelLayout.pageSize, rw)
             aspaces[0] = a.record.address
@@ -45,7 +46,20 @@ enum AspaceSelfTest {
                 try a.map(virt: 0x4000_0000, phys: big, size: 2 << 20, rw)
                 guard a.query(0x4000_1234)?.pageSize == 2 << 20 else { panic("aspace self-test: no large page") }
                 guard a.query(0x4000_1234)?.attributes.user == true else { panic("aspace self-test: not user") }
-                try a.unmap(virt: 0x4000_0000, size: 2 << 20)
+                // Without a table to split it, a large page partly covered by
+                // an unmap or protect is cleared whole, not left half done.
+                ArchAspace.failTables = 1
+                try a.record.pointee.arch.protect(virt: 0x4000_1000, size: KernelLayout.pageSize, ro)
+                guard a.query(0x4000_1234) == nil, a.query(0x4010_0000) == nil else {
+                    panic("aspace self-test: a protect that couldn't split left the large page")
+                }
+                try a.map(virt: 0x4000_0000, phys: big, size: 2 << 20, rw)
+                ArchAspace.failTables = 1
+                try a.unmap(virt: 0x4000_1000, size: KernelLayout.pageSize)
+                ArchAspace.failTables = 0
+                guard a.query(0x4000_1234) == nil, a.query(0x4010_0000) == nil else {
+                    panic("aspace self-test: an unmap that couldn't split left the large page")
+                }
                 pmm.free(big, count: 512)
             }
             try a.unmap(virt: at, size: KernelLayout.pageSize)

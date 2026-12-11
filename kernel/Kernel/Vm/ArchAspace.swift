@@ -136,20 +136,23 @@ struct ArchAspace {
         // fix: another CPU's walk cache could still reach a table already
         // reused as someone's page).
         var freed: UInt64 = 0
+        var flush = (start: virt, size: size)
         defer {
-            flushOthers(virt, size)
+            flushOthers(flush.start, flush.size)
             freeTables(freed)
         }
-        try update(table: root(virt), level: 0, start: virt, end: virt + size, .unmap, freed: &freed)
+        try update(table: root(virt), level: 0, start: virt, end: virt + size, .unmap, freed: &freed, flush: &flush)
     }
 
     /// Changes the attributes of everything mapped in [virt, virt+size),
     /// splitting large pages that are only partly covered. Holes are skipped.
     func protect(virt: UInt64, size: UInt64, _ attributes: MapAttributes) throws(VmError) {
         try checkRange(virt, size)
-        defer { flushOthers(virt, size) }
+        var flush = (start: virt, size: size)
+        defer { flushOthers(flush.start, flush.size) }
         var none: UInt64 = 0  // protect empties no table
-        try update(table: root(virt), level: 0, start: virt, end: virt + size, .protect(attributes), freed: &none)
+        try update(table: root(virt), level: 0, start: virt, end: virt + size, .protect(attributes), freed: &none,
+                   flush: &flush)
     }
 
     /// The remote half of a change this CPU has already invalidated
@@ -182,7 +185,7 @@ struct ArchAspace {
     /// first entry: a page address, never a present entry) for
     /// `freeTables` after the shootdown.
     private func update(table: UInt64, level: Int, start: UInt64, end: UInt64, _ operation: Operation,
-                        freed: inout UInt64) throws(VmError) {
+                        freed: inout UInt64, flush: inout (start: UInt64, size: UInt64)) throws(VmError) {
         let size = Format.pageSize(level: level)
         var virt = start
         while virt < end {
@@ -194,7 +197,8 @@ struct ArchAspace {
 
             if Format.isTable(entry, level: level) {
                 let child = Format.address(entry)
-                try update(table: child, level: level + 1, start: virt, end: chunkEnd, operation, freed: &freed)
+                try update(table: child, level: level + 1, start: virt, end: chunkEnd, operation, freed: &freed,
+                           flush: &flush)
                 if case .unmap = operation, !(level == 0 && pinsTopLevel), unsafe isEmpty(child) {
                     unsafe slot.pointee = 0
                     arch_tlb_invalidate_page(entryBase)  // drops walk-cache entries too
@@ -213,8 +217,28 @@ struct ArchAspace {
                         unsafe replace(slot, with: new, at: entryBase, breakFirst: old.cache != attributes.cache)
                     }
                 } else {
-                    let child = unsafe try split(slot, level: level, at: entryBase)
-                    try update(table: child, level: level + 1, start: virt, end: chunkEnd, operation, freed: &freed)
+                    let child: UInt64
+                    do throws(VmError) {
+                        child = unsafe try split(slot, level: level, at: entryBase)
+                    } catch {
+                        // A user address space's large page that can't be
+                        // split is cleared whole (Zircon's ENLARGE) and
+                        // its other pages fault back in: unmap and protect
+                        // can't fail for memory, which would leave entries
+                        // no mapping knows (or writable ones under
+                        // read-only rights). The kernel's tables can't
+                        // refault, so there the change fails.
+                        guard owner != 0 else { throw error }
+                        unsafe slot.pointee = 0
+                        arch_tlb_invalidate_page(entryBase)
+                        let low = min(flush.start, entryBase)
+                        let high = max(flush.start &+ flush.size, entryBase &+ size)
+                        flush = (low, high &- low)
+                        virt = chunkEnd
+                        continue
+                    }
+                    try update(table: child, level: level + 1, start: virt, end: chunkEnd, operation, freed: &freed,
+                               flush: &flush)
                 }
             }
             virt = chunkEnd
@@ -386,7 +410,14 @@ struct ArchAspace {
         guard !overflow, virt >> 63 == last >> 63 else { throw .outOfRange(virt) }
     }
 
+    /// The self-test's hook: this many table allocations fail.
+    nonisolated(unsafe) static var failTables = 0
+
     private func allocateTable() throws(VmError) -> UInt64 {
+        if Self.failTables > 0 {
+            Self.failTables -= 1
+            throw .outOfMemory
+        }
         guard let phys = pmm.allocatePage(.mmu) else { throw .outOfMemory }
         unsafe UnsafeMutableRawPointer(bitPattern: UInt(KernelLayout.physmap(phys)))!
             .initializeMemory(as: UInt8.self, repeating: 0, count: Int(KernelLayout.pageSize))
