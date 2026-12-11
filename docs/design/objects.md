@@ -163,7 +163,8 @@ syscalls 100-107 in User/ExceptionSyscalls.swift):
   `ExceptionFrame.exceptionType`) is offered to the thread's, process's,
   then each job's exception channel up the tree. The kernel keeps its
   end of each (`task_create_exception_channel`; ALREADY_BOUND while the
-  user end is open); a message is croi_exception_info_t plus a handle to
+  user end is open; `raise` retains each channel under its task's lock,
+  so a replacement can't free it first); a message is croi_exception_info_t plus a handle to
   an exception object (29). The faulting thread waits (interruptibly)
   until the object's last reference goes, then: HANDLED resumes it with
   whatever `thread_write_state` put in its frame (`ThreadObject.

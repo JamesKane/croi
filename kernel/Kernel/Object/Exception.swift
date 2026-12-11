@@ -89,16 +89,12 @@ enum Exceptions {
         let threadObject = ThreadObjectPointer(object: thread)
         let process = threadObject.pointee.process
         var handlers = Handlers()
-        handlers.take(process.header.lock.withLock { ProcessPointer(object: process).pointee.debugChannel },
-                      UInt32(CROI_EXCEPTION_CHANNEL_TYPE_DEBUGGER))
-        handlers.take(thread.header.lock.withLock { threadObject.pointee.exceptionChannel },
-                      UInt32(CROI_EXCEPTION_CHANNEL_TYPE_THREAD))
-        handlers.take(process.header.lock.withLock { ProcessPointer(object: process).pointee.exceptionChannel },
-                      UInt32(CROI_EXCEPTION_CHANNEL_TYPE_PROCESS))
+        handlers.takeDebugger(of: process)
+        handlers.take(channelOf: thread, UInt32(CROI_EXCEPTION_CHANNEL_TYPE_THREAD))
+        handlers.take(channelOf: process, UInt32(CROI_EXCEPTION_CHANNEL_TYPE_PROCESS))
         var job: ObjectPointer? = ProcessPointer(object: process).pointee.job
         while let current = job {
-            handlers.take(current.header.lock.withLock { JobPointer(object: current).pointee.exceptionChannel },
-                          UInt32(CROI_EXCEPTION_CHANNEL_TYPE_JOB))
+            handlers.take(channelOf: current, UInt32(CROI_EXCEPTION_CHANNEL_TYPE_JOB))
             job = JobPointer(object: current).pointee.parent
         }
         var report = unsafe report(type, frame.pointee)
@@ -120,8 +116,7 @@ enum Exceptions {
         if type == UInt32(CROI_EXCP_PROCESS_STARTING) {
             takeJobDebuggers(from: ProcessPointer(object: process).pointee.job, into: &handlers)
         } else {
-            handlers.take(process.header.lock.withLock { ProcessPointer(object: process).pointee.debugChannel },
-                          UInt32(CROI_EXCEPTION_CHANNEL_TYPE_DEBUGGER))
+            handlers.takeDebugger(of: process)
         }
         guard handlers.count > 0 else { return }
         var report = croi_exception_report_t()
@@ -184,12 +179,26 @@ enum Exceptions {
         var kinds = InlineArray<48, UInt32>(repeating: 0)
         var count = 0
 
+        /// Retains `endpoint` (0: none). The task's lock must be held: it keeps
+        /// the owner from replacing the channel, and freeing it, before this has
+        /// its reference. Or the caller holds a reference already (`one`).
         mutating func take(_ endpoint: UInt64, _ kind: UInt32) {
             guard endpoint != 0, count < 48 else { return }
             guard ObjectPointer(address: endpoint).tryRetain() else { return }
             channels[count] = endpoint
             kinds[count] = kind
             count += 1
+        }
+
+        /// The exception channel of a thread, process or job.
+        mutating func take(channelOf task: ObjectPointer, _ kind: UInt32) {
+            task.header.lock.withLock { take(Exceptions.channel(of: task), kind) }
+        }
+
+        mutating func takeDebugger(of process: ObjectPointer) {
+            process.header.lock.withLock {
+                take(ProcessPointer(object: process).pointee.debugChannel, UInt32(CROI_EXCEPTION_CHANNEL_TYPE_DEBUGGER))
+            }
         }
 
         /// A list of just the `i`th (its own reference).
@@ -406,7 +415,7 @@ enum Exceptions {
     }
 
     /// The task's kernel channel end (its lock held).
-    private static func channel(of task: ObjectPointer) -> UInt64 {
+    fileprivate static func channel(of task: ObjectPointer) -> UInt64 {
         switch task.header.type {
         case .thread: ThreadObjectPointer(object: task).pointee.exceptionChannel
         case .process: ProcessPointer(object: task).pointee.exceptionChannel
