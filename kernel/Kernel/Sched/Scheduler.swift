@@ -1345,8 +1345,13 @@ enum Scheduler {
             var cursor = contexts
             while let context = cursor {
                 if context.pointee.cpu == cpu {
-                    admitted += context.pointee.profile.params.utilization * SchedScale.capacityOne
+                    // What destroying it gives back is what is counted now,
+                    // not what admission charged at the old capacity (the
+                    // subtraction could go below zero and trap).
+                    let wall = context.pointee.profile.params.utilization * SchedScale.capacityOne
                         / cpus[cpu].capacity
+                    context.pointee.wallUtilization = wall
+                    admitted += wall
                 }
                 cursor = context.pointee.next
             }

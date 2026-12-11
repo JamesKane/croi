@@ -2663,6 +2663,7 @@ typedef struct {
   volatile uint32_t spinning;  // in round 3, waiting to be withdrawn
   volatile uint32_t release;
   volatile int64_t deadline[4], borrowed[4], cpu[4], start[4];
+  volatile uint64_t woke[4];  // when each wakeup ran
   volatile int64_t fell_back;  // round 1: ns until the spent budget sent it back to its own, or -1
   volatile int64_t withdrawn;  // round 3: back on its own while running, once the context was replaced
 } handoff_waiter_t;
@@ -2676,6 +2677,7 @@ static void handoff_waiter(uint64_t arg) {
     w->cpu[i] = sys(CROI_SYS_TEST_PROFILE, 5, 0, 0, 0, 0);
     w->start[i] = sys(CROI_SYS_TEST_PROFILE, 3, 0, 0, 0, 0);
     uint64_t t0 = now_ns();
+    w->woke[i] = t0;
     if (i == 0) {
       while (now_ns() - t0 < 500000) {}  // some of the budget
     } else if (i == 1) {
@@ -2747,7 +2749,11 @@ static int64_t interrupt_handoff(const startup_t *s, uint32_t counter, uint32_t 
   // Woken again within the period: the same period (one budget); when
   // that runs out it carries on on its own profile, an overrun reported.
   croi_port_packet_t p;
-  CHECK(632, h.deadline[1] == 1 && h.start[1] == h.start[0] && h.fell_back >= 0 &&
+  // (The same period only when the wakeups really came within the rule's
+  // half second: a host that stalled this thread for longer starts a new
+  // one, which is the rule too.)
+  CHECK(632, h.deadline[1] == 1 && (h.woke[1] - h.woke[0] > 400000000ull || h.start[1] == h.start[0]) &&
+                 h.fell_back >= 0 &&
                  port_next(port, 1000000000, &p) == 0 && p.type == CROI_PKT_TYPE_BUDGET_OVERRUN && p.key == 7 &&
                  p.payload[1] >= 1);
   // Woken while the budget is spent: on its own.
@@ -5967,7 +5973,12 @@ static int64_t idle_states(const startup_t *s) {
   three[2].exit_latency_ns = 10000000;
   three[2].flags = CROI_IDLE_FLAG_TIMER_STOPS;
   CHECK(730, sys(CROI_SYS_CPU_SET_IDLE_STATES, s->resource, 0, (uint64_t)three, 3, 0) == 0);
-  sleep_ns(50000000);
+  // Until CPU 0 has chosen among the states (not a fixed window: a loaded
+  // or slow host may not have idled in 50 ms), up to 2 s.
+  for (int waited = 0; waited < 40; waited++) {
+    sleep_ns(50000000);
+    if (idle_stats(s, 0, 1).entries > 0 && idle_stats(s, 0, 2).skipped > 0) break;
+  }
   croi_idle_state_stats_t deep = idle_stats(s, 0, 1), stops = idle_stats(s, 0, 2);
   croi_idle_state_stats_t shallow = idle_stats(s, 0, 0), plain = idle_stats(s, 0, CROI_IDLE_STATE_DEFAULT);
   CHECK(734, shallow.entries + deep.entries + stops.entries + plain.entries + stops.skipped + deep.demoted > 0);  // the info works
@@ -5982,11 +5993,17 @@ static int64_t idle_states(const startup_t *s) {
                  sys(CROI_SYS_INTERRUPT_CREATE, 0, 0, CROI_INTERRUPT_VIRTUAL, (uint64_t)&v, 0) == 0);
   croi_idle_state_stats_t before = idle_stats(s, 0, 1);
   CHECK(731, sys(CROI_SYS_OBJECT_SET_PROFILE, v, profile, 0, 0, 0) == 0);
-  sleep_ns(50000000);
   croi_idle_state_stats_t during = idle_stats(s, 0, 1);
+  for (int waited = 0; waited < 40 && during.demoted == before.demoted; waited++) {  // up to 2 s, not a fixed 50 ms
+    sleep_ns(50000000);
+    during = idle_stats(s, 0, 1);
+  }
   sys(CROI_SYS_HANDLE_CLOSE, v, 0, 0, 0, 0);
-  sleep_ns(50000000);
   croi_idle_state_stats_t after = idle_stats(s, 0, 1);
+  for (int waited = 0; waited < 40 && after.entries == during.entries; waited++) {
+    sleep_ns(50000000);
+    after = idle_stats(s, 0, 1);
+  }
   CHECK(731, during.entries == before.entries && during.demoted > before.demoted && after.entries > during.entries);
   sys(CROI_SYS_HANDLE_CLOSE, profile, 0, 0, 0, 0);
   CHECK(731, sys(CROI_SYS_CPU_SET_IDLE_STATES, s->resource, 0, 0, 0, 0) == 0);
@@ -5999,14 +6016,14 @@ static int64_t idle_states(const startup_t *s) {
   int64_t installed = sys(CROI_SYS_CPU_SET_IDLE_STATES, s->resource, 0, (uint64_t)&hardware, 1, 0);
   CHECK(732, installed == 0 || installed == ERR_NOT_SUPPORTED);
   if (installed == 0) {
-    sleep_ns(50000000);
+    for (int waited = 0; waited < 40 && idle_stats(s, 0, 0).entries == 0; waited++) sleep_ns(50000000);
     CHECK(732, idle_stats(s, 0, 0).entries > 0);
   }
 #elif defined(__aarch64__)
   hardware.method = CROI_IDLE_METHOD_PSCI;
   hardware.param = 0;  // standby
   CHECK(733, sys(CROI_SYS_CPU_SET_IDLE_STATES, s->resource, 0, (uint64_t)&hardware, 1, 0) == 0);
-  sleep_ns(50000000);
+  for (int waited = 0; waited < 40 && idle_stats(s, 0, 0).entries == 0; waited++) sleep_ns(50000000);
   CHECK(733, idle_stats(s, 0, 0).entries > 0);
 #endif
   sys(CROI_SYS_CPU_SET_IDLE_STATES, s->resource, 0, 0, 0, 0);

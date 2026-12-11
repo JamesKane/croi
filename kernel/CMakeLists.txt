@@ -148,6 +148,21 @@ add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/no-optionset.stamp
 add_custom_target(kernel-no-optionset DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/no-optionset.stamp)
 add_dependencies(kernel-swift kernel-no-optionset)
 
+# The Swift module imports kernel/include's headers through the Clang
+# importer, which CMake doesn't scan: touching one has to rebuild it.
+file(GLOB_RECURSE _kernel_headers CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/include/*.h)
+# CMake gives Swift objects no header dependencies, so a generated source
+# that is rewritten whenever a header changes carries them: the module
+# is rebuilt with it.
+set(_header_stamp ${CMAKE_CURRENT_BINARY_DIR}/HeaderStamp.swift)
+add_custom_command(OUTPUT ${_header_stamp}
+  COMMAND ${CMAKE_COMMAND} -E echo "// rewritten when kernel/include changes" > ${_header_stamp}
+  DEPENDS ${_kernel_headers}
+  COMMENT "Noting kernel/include's headers for the Swift module"
+  VERBATIM)
+set_source_files_properties(${_header_stamp} PROPERTIES GENERATED TRUE)
+target_sources(kernel-swift PRIVATE ${_header_stamp})
+
 # K14p/K14q: arm64 return addresses signed (pac-ret) and landing pads for
 # indirect branches (bti). Hint-space instructions, NOPs where the CPU
 # lacks the feature or it is off.

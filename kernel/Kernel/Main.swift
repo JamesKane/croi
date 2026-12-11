@@ -1001,13 +1001,18 @@ private func timeSelfTest(others: Int, _ console: Uart) {
     }
 
     let ms: UInt64 = 1_000_000
-    let start = Clock.now()
     // A may fire anywhere in [2 ms, 12 ms], B exactly at 5 ms: one interrupt.
-    guard Timers.arm(deadline: start + 2 * ms, slack: 10 * ms, TimerProbe.record, 0) != nil,
-          Timers.arm(deadline: start + 5 * ms, TimerProbe.record, 1) != nil,
-          let cancelled = Timers.arm(deadline: start + 20 * ms, TimerProbe.record, 2),
-          Timers.cancel(cancelled)
-    else { panic("timer self-test: arm/cancel") }
+    // Armed (and the third cancelled) with interrupts masked, so a vCPU the
+    // host stalls between the calls can't fire the third first or split the
+    // coalesced pair.
+    let masked = arch_interrupts_save()
+    let start = Clock.now()
+    let armed = Timers.arm(deadline: start + 2 * ms, slack: 10 * ms, TimerProbe.record, 0) != nil
+        && Timers.arm(deadline: start + 5 * ms, TimerProbe.record, 1) != nil
+    let third = Timers.arm(deadline: start + 20 * ms, TimerProbe.record, 2)
+    let cancelledOk = third.map { Timers.cancel($0) } ?? false
+    arch_interrupts_restore(masked)
+    guard armed, cancelledOk else { panic("timer self-test: arm/cancel") }
 
     while Clock.now() < start + 40 * ms {
         arch_spin_pause()

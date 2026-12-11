@@ -669,8 +669,10 @@ resource.h, UserAspace.taskStats, Kernel/Object/KernelMemory.swift):
 
 - A child's parent limit is clamped to its parent's end at creation and
   lowered, never raised, by its own shrink; commit doesn't wait for the
-  pager below it past the limit. (A parent shrinking under a child is not
-  followed: no child list.)
+  pager below it past the limit. A VMO lists the VMOs whose `parent` it is
+  (`firstChild`/`nextSibling`, under its lock); a page-source parent that
+  shrinks lowers each child's limit (`limitChildren`), so a regrow doesn't
+  show a child the file's old tail.
 - vmo_set_cache_policy checks and changes in one lock hold; ZERO on a plain
   VMO zeroes in place when a pin appears between the look and the decommit;
   pager_supply_pages rechecks the size; bti_pin counts itself in flight,

@@ -356,13 +356,20 @@ enum ProcessSelfTest {
             }
             guard !same(now) else { return }
             console.write("  proc:   leaked: processes ")
-            console.write(decimal: UInt64(now.processes - processes))
+            Counts.writeDelta(console, now.processes - processes)
             console.write(", address spaces ")
-            console.write(decimal: UInt64(now.aspaces - aspaces))
+            Counts.writeDelta(console, now.aspaces - aspaces)
             console.write(", objects ")
-            console.write(decimal: UInt64(now.objects - objects))
+            Counts.writeDelta(console, now.objects - objects)
             console.write("\n")
             panic("process self-test: something outlived its process")
+        }
+
+        /// A change in a count, signed: it may have fallen (a negative delta
+        /// converted to UInt64 trapped before saying what leaked).
+        static func writeDelta(_ console: Uart, _ delta: Int) {
+            if delta < 0 { console.write("-") }
+            console.write(decimal: UInt64(delta.magnitude))
         }
 
         private func same(_ other: Counts) -> Bool {

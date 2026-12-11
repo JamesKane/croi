@@ -109,11 +109,32 @@ enum Watchdog {
         } catch {
             return false
         }
-        var watchdog = SbsaWatchdog(control: control, refresh: refresh)
+        var watchdog = SbsaWatchdog(control: control, refresh: refresh, method: refreshMethod(acpi))
         watchdog.enable(timeoutTicks: Clock.frequency * timeoutSeconds)
         active = watchdog
         Timers.arm(deadline: Clock.now() + refreshNanoseconds, slack: refreshSlack, kickAndRearm, 0)
         return true
+    }
+
+    /// How this firmware's watchdog is refreshed: the CIX Sky1's (FADT OEM
+    /// ID "CIXTEK", table ID "SKY1EDK2") refresh frame doesn't refresh and
+    /// a write of WOR does (found by AbyssBSD; FreeBSD's sbsa_gwdt does the
+    /// same), else the standard frame. A one-entry quirk table, as Linux
+    /// keeps for ACPI, keyed on the firmware's identity.
+    private static func refreshMethod(_ acpi: AcpiTables) -> SbsaWatchdog.RefreshMethod {
+        guard let fadt = acpi.table("FACP") else { return .refreshFrame }
+        let sky1 = acpi.withTable(fadt) { (table: RawSpan) -> Bool in
+            guard table.byteCount >= 24 else { return false }
+            func matches(_ at: Int, _ text: StaticString) -> Bool {
+                for i in 0..<text.utf8CodeUnitCount {
+                    let wanted = unsafe text.utf8Start[i]
+                    if table.load(fromByteOffset: at + i, as: UInt8.self) != wanted { return false }
+                }
+                return true
+            }
+            return matches(10, "CIXTEK") && matches(16, "SKY1EDK2")
+        }
+        return sky1 ? .offsetRegister : .refreshFrame
     }
 
     private static let kickAndRearm: Timers.Callback = { _, _ in

@@ -336,9 +336,12 @@ enum SmpSelfTest {
             guard unsafe record.pointee.online.load(ordering: .acquiring) else { continue }
             online += 1
             var results: UInt32 = 0
-            for _ in 0..<200_000_000 {
+            // A time, not a spin count: a slow or oversubscribed core (a
+            // starved vCPU) does 100,000 locked increments in seconds.
+            let limit = Clock.now() + 60_000_000_000
+            while true {
                 results = unsafe record.pointee.checkedIn.load(ordering: .acquiring)
-                if results & contended != 0 { break }
+                if results & contended != 0 || Clock.now() > limit { break }
                 arch_spin_pause()
             }
             guard results == identity | contended else { return false }

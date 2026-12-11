@@ -4,6 +4,11 @@
 # take ELF files instead.
 #
 #   croi_user_binary(<out.bin> SOURCES ... LINKER_SCRIPT <ld> [PIC] [INCLUDES ...])
+# The ABI headers every user binary includes: a change rebuilds them (a
+# custom command's DEPENDS doesn't see what the compiler read).
+file(GLOB_RECURSE CROI_USER_HEADERS CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/user/include/*.h
+     ${PROJECT_SOURCE_DIR}/kernel/include/*.h ${PROJECT_SOURCE_DIR}/lib/handoff/include/*.h)
+
 function(croi_user_binary output)
   cmake_parse_arguments(U "PIC" "LINKER_SCRIPT" "SOURCES;INCLUDES" ${ARGN})
   get_filename_component(_name ${output} NAME_WE)
@@ -39,7 +44,7 @@ function(croi_user_binary output)
       ${_cmds}
       COMMAND ${_bindir}/ld.lld -static --no-pie -T ${U_LINKER_SCRIPT} ${_objs} -o ${_elf}
       COMMAND ${CMAKE_OBJCOPY} -O binary ${_elf} ${output}
-      DEPENDS ${U_SOURCES} ${U_LINKER_SCRIPT}
+      DEPENDS ${U_SOURCES} ${U_LINKER_SCRIPT} ${CROI_USER_HEADERS}
       COMMENT "Building user binary ${_name}")
     return()
   endif()
@@ -48,7 +53,7 @@ function(croi_user_binary output)
             -fno-stack-protector -fno-builtin -nostdlib -static -fuse-ld=lld ${_code}
             -Wl,-T,${U_LINKER_SCRIPT} ${_includes} ${U_SOURCES} -o ${_elf}
     COMMAND ${CMAKE_OBJCOPY} -O binary ${_elf} ${output}
-    DEPENDS ${U_SOURCES} ${U_LINKER_SCRIPT}
+    DEPENDS ${U_SOURCES} ${U_LINKER_SCRIPT} ${CROI_USER_HEADERS}
     COMMENT "Building user binary ${_name}")
 endfunction()
 
@@ -167,6 +172,6 @@ function(croi_user_program output)
     COMMAND ${CMAKE_LINKER} ${_link} -e _start -zseparate-loadable-segments
             -zmax-page-size=4096 -znoexecstack -zstack-size=${U_STACK} --gc-sections --build-id=sha1
             ${_objects} ${_runtime} ${_dynamic_inputs} -o ${output}
-    DEPENDS ${U_SOURCES} ${U_SWIFT} ${_runtime} ${PROJECT_SOURCE_DIR}/user/include/module.modulemap
+    DEPENDS ${U_SOURCES} ${U_SWIFT} ${CROI_USER_HEADERS} ${_runtime} ${PROJECT_SOURCE_DIR}/user/include/module.modulemap
     COMMENT "Building user program ${_name}")
 endfunction()

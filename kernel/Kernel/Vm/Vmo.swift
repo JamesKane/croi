@@ -86,6 +86,11 @@ struct VmoRecord: ~Copyable {
     /// (bytes; a SNAPSHOT_MODIFIED child's parent's end).
     var clone = false
     var parentLimit = UInt64.max
+    /// The VMOs whose `parent` this is (addresses; the links are under THIS
+    /// VMO's lock): so a shrink can lower their parent limits.
+    var firstChild: UInt64 = 0
+    var nextSibling: UInt64 = 0
+    var prevSibling: UInt64 = 0
     /// The next VMO waiting to be freed (`release`), 0 at the end.
     var deadNext: UInt64 = 0
     /// K14g: live aliases of this root (its cache policy stays).
@@ -213,6 +218,14 @@ enum DiscardState: UInt8 {
             Self.drop(owner, &dead)
         }
         if let parent = pointee.parent {
+            parent.pointee.lock.withLock {  // off its list of children
+                if pointee.prevSibling != 0 {
+                    VmoPointer(address: pointee.prevSibling).pointee.nextSibling = pointee.nextSibling
+                } else {
+                    parent.pointee.firstChild = pointee.nextSibling
+                }
+                if pointee.nextSibling != 0 { VmoPointer(address: pointee.nextSibling).pointee.prevSibling = pointee.prevSibling }
+            }
             if pointee.owner == nil { parent.childGone() }
             if pointee.isAlias { parent.pointee.lock.withLock { parent.pointee.aliases -= 1 } }
             Self.drop(parent, &dead)
@@ -820,6 +833,12 @@ struct Vmo: ~Copyable {
         parent.retain()
         made.pointee.parent = parent
         made.pointee.parentOffset = offset
+        parent.pointee.lock.withLock {  // on its list of children
+            let first = parent.pointee.firstChild
+            made.pointee.nextSibling = first
+            if first != 0 { VmoPointer(address: first).pointee.prevSibling = made.address }
+            parent.pointee.firstChild = made.address
+        }
         if let owner {
             owner.retain()
             made.pointee.owner = owner
@@ -1090,10 +1109,36 @@ struct Vmo: ~Copyable {
             return old
         }
         guard newSize < old else { return }
+        // A page-source root shrinking: its children no longer read through
+        // past the new end (Zircon's update_child_limits), or a regrow would
+        // show them data the file's old tail held.
+        if record.pointee.pager != nil { limitChildren(to: newSize) }
         record.unmapEverywhere(newSize, old - newSize)
         for i in 0..<freed.count { pmm.free(freed[i]) }
         record.pointee.account?.uncharge(UInt64(freed.count) * page)
         if let source = record.pointee.pager { Pagers.cut(source, at: newSize) }
+    }
+
+    /// Lowers the parent limit of every child reading through to this VMO
+    /// to its new size `newSize`.
+    private func limitChildren(to newSize: UInt64) {
+        var children = UniqueArray<UInt64>()
+        record.pointee.lock.withLock {
+            var cursor = record.pointee.firstChild
+            while cursor != 0 {
+                let child = VmoPointer(address: cursor)
+                if child.tryRetain() { children.append(cursor) }
+                cursor = child.pointee.nextSibling
+            }
+        }
+        for i in 0..<children.count {
+            let child = VmoPointer(address: children[i])
+            child.pointee.lock.withLock {
+                let reach = newSize > child.pointee.parentOffset ? newSize - child.pointee.parentOffset : 0
+                child.pointee.parentLimit = min(child.pointee.parentLimit, reach)
+            }
+            child.release()
+        }
     }
 
     /// Takes the pages of [offset, offset+size) out of an anonymous VMO

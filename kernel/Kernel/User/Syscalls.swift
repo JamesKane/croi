@@ -229,6 +229,9 @@ enum Syscalls {
             Scheduler.sleepInterruptible(until: a[0])
             return 0
         case 5:
+            // The boot self-test's value: open only on a test boot (any
+            // program could overwrite it).
+            guard debuggingEnabled || SelfTests.enabled else { return Int64(Status.notSupported.rawValue) }
             reported.store(a[0], ordering: .relaxed)
             return 0
         case 181, 182:  // cprng_draw(buffer, length), cprng_add_entropy(buffer, length): K11b
