@@ -108,3 +108,10 @@ cpu.S `arch_debug_*`; task.h):
 - Mode 17's `stepping`: from a software breakpoint, one stepped
   instruction and a hardware breakpoint on a function (QEMU TCG delivers
   both on amd64 and arm64).
+
+## Writing through a read-only mapping
+
+`process_write_memory` writes a private copy of the mapping's VMO, made on
+the first such write and kept (`Mapping.privatized`, Zircon's
+`private_clone_`). A contiguous VMO can't be copied that way and is refused
+(INVALID_ARGS, usertest check 765); a physical VMO takes the write itself.

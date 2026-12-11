@@ -2096,6 +2096,13 @@ static int64_t dma(const startup_t *s) {
   CHECK(311, bti_pin(bti, rw, contig, 3, 0, 3 * PAGE, addrs, &pmt) == 0 && addrs[0] == base &&
                  addrs[1] == base + PAGE && addrs[2] == base + 2 * PAGE && sys(CROI_SYS_PMT_UNPIN, pmt, 0, 0, 0, 0) == 0);
 
+  // A debugger's write through a read-only mapping goes to a private copy,
+  // and contiguous memory has none (Zircon's INVALID_ARGS).
+  uint64_t at = 0, wrote = 0;
+  CHECK(765, sys6(CROI_SYS_VMAR_MAP, s->vmar | (uint64_t)CROI_VM_PERM_READ << 32, 0, contig, 0, PAGE, (uint64_t)&at) == 0 &&
+                 sys(CROI_SYS_PROCESS_WRITE_MEMORY, s->process, at, (uint64_t)"X", 1, (uint64_t)&wrote) == ERR_INVALID_ARGS &&
+                 sys(CROI_SYS_VMAR_UNMAP, s->vmar, at, PAGE, 0, 0) == 0);
+
   // Properties: defaults; only narrowing. The window is exactly the
   // contiguous VMO's pages, so any other memory is outside it.
   croi_bti_properties_t p = {};
@@ -3557,8 +3564,28 @@ static int64_t debugging(const startup_t *s) {
                  sys(CROI_SYS_PROCESS_WRITE_MEMORY, s->process, at, (uint64_t)"B", 1, (uint64_t)&actual) == 0 &&
                  actual == 1 && *(volatile char *)at == 'B' &&
                  sys(CROI_SYS_VMO_READ, vmo, (uint64_t)&byte, 0, 1, 0) == 0 && byte == 'A');
+  // Later writes go to the same copy: a copy of a copy each time built a
+  // chain that overflowed the kernel stack as it was freed.
+  int writes = 0;
+  while (writes < 400 && sys(CROI_SYS_PROCESS_WRITE_MEMORY, s->process, at, (uint64_t)"C", 1, (uint64_t)&actual) == 0) {
+    writes++;
+  }
+  CHECK(547, writes == 400 && *(volatile char *)at == 'C');
   sys(CROI_SYS_VMAR_UNMAP, s->vmar, at, PAGE, 0, 0);
-  sys(CROI_SYS_HANDLE_CLOSE, vmo, 0, 0, 0, 0);
+  // 400 snapshots, each of the one before: reading through them and freeing
+  // them takes no stack per level.
+  uint32_t leaf = vmo, next = 0;
+  int depth = 0;
+  while (depth < 400 && sys(CROI_SYS_VMO_CREATE_CHILD, leaf, CROI_VMO_CHILD_SNAPSHOT_AT_LEAST_ON_WRITE, 0, PAGE,
+                            (uint64_t)&next) == 0) {
+    sys(CROI_SYS_HANDLE_CLOSE, leaf, 0, 0, 0, 0);
+    leaf = next;
+    depth++;
+  }
+  byte = 0;
+  CHECK(548, depth == 400 && sys(CROI_SYS_VMO_READ, leaf, (uint64_t)&byte, 0, 1, 0) == 0 && byte == 'A' &&
+                 sys(CROI_SYS_VMO_WRITE, leaf, (uint64_t)"D", 1, 1, 0) == 0);
+  sys(CROI_SYS_HANDLE_CLOSE, leaf, 0, 0, 0, 0);
   return 0;
 }
 

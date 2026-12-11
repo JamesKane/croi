@@ -85,6 +85,8 @@ struct VmoRecord: ~Copyable {
     /// (bytes; a SNAPSHOT_MODIFIED child's parent's end).
     var clone = false
     var parentLimit = UInt64.max
+    /// The next VMO waiting to be freed (`release`), 0 at the end.
+    var deadNext: UInt64 = 0
     /// K14g: live aliases of this root (its cache policy stays).
     var aliases = 0
     /// Live children (K13a's ZERO_CHILDREN), and the VMO object to signal
@@ -170,7 +172,32 @@ enum DiscardState: UInt8 {
 
     /// Drops an owner; the last frees the VMO and the pages it owns.
     func release() {
-        guard pointee.references.subtract(1, ordering: .acquiringAndReleasing).newValue == 0 else { return }
+        guard dropReference() else { return }
+        // Freeing one drops its references on its parent and owner, and a
+        // program chains those without limit: the ones that go with it wait
+        // on a list and are freed in this loop, not by recursion.
+        var dead: UInt64 = 0
+        var next: VmoPointer? = self
+        while let vmo = next {
+            vmo.free(&dead)
+            next = dead == 0 ? nil : VmoPointer(address: dead)
+            if let following = next { dead = following.pointee.deadNext }
+        }
+    }
+
+    /// Drops an owner; true if it was the last.
+    private func dropReference() -> Bool {
+        pointee.references.subtract(1, ordering: .acquiringAndReleasing).newValue == 0
+    }
+
+    /// Releases `held` from `free`: if its last, it joins the list.
+    private static func drop(_ held: VmoPointer, _ dead: inout UInt64) {
+        guard held.dropReference() else { return }
+        held.pointee.deadNext = dead
+        dead = held.address
+    }
+
+    private func free(_ dead: inout UInt64) {
         if pointee.reclaimable { Reclaim.unregister(self) }
         if let source = pointee.pager { Pagers.vmoGone(source) }
         if let account = pointee.account {
@@ -182,12 +209,12 @@ enum DiscardState: UInt8 {
         }
         if let owner = pointee.owner {
             owner.childGone()
-            owner.release()
+            Self.drop(owner, &dead)
         }
         if let parent = pointee.parent {
             if pointee.owner == nil { parent.childGone() }
             if pointee.isAlias { parent.pointee.lock.withLock { parent.pointee.aliases -= 1 } }
-            parent.release()
+            Self.drop(parent, &dead)
         }
         switch pointee.kind {
         case .anonymous:
@@ -386,45 +413,43 @@ enum DiscardState: UInt8 {
     }
 
     /// The page whose bytes `offset` reads as, without committing: its own,
-    /// else (a child) its parent's at the matching offset, recursively; nil
-    /// for zero. Past the end: nil.
-    func content(at offset: UInt64) -> UInt64? {
-        if pointee.isAlias { return pointee.parent!.content(at: parentPosition(offset)) }  // K14g
-        guard offset < pointee.size else { return nil }
-        if let own = lookup(at: offset) { return own }
-        guard offset < pointee.parentLimit, let parent = pointee.parent else { return nil }
-        return parent.content(at: parentPosition(offset))
-    }
-
-    /// `content(at:)` (an anonymous VMO's), with the lock of the VMO that
-    /// has the page held while `body` reads it (nil: zeros), so it isn't
-    /// freed meanwhile. Lock order child -> parent: the caller may hold
-    /// a descendant's lock, never an ancestor's.
+    /// else (a child) its parent's at the matching offset, and so on up;
+    /// `body` runs with the lock of the VMO that has it held (nil: zeros,
+    /// past an end or where nobody has one), so it isn't freed meanwhile.
+    /// One level at a time: a chain has no limit. Lock order child ->
+    /// parent: the caller may hold a descendant's lock, never an ancestor's.
     func withContent<R>(at offset: UInt64, _ body: (UInt64?) -> R) -> R {
-        if pointee.isAlias { return pointee.parent!.withContent(at: parentPosition(offset), body) }  // K14g
-        switch pointee.kind {
-        case .anonymous: break
-        case .physical, .contiguous:
-            // Fixed pages, except a contiguous VMO's lent ones (K14f), which
-            // read as absent until taken back.
-            return pointee.lock.withLock { body(ownLocked(at: offset)) }
-        }
-        var result: R? = nil
-        var up: (VmoPointer, UInt64)? = nil
-        pointee.lock.withLock {
-            let phys = offset < pointee.size ? pointee.pages.lookup(Int(offset / KernelLayout.pageSize)) : 0
-            if phys != 0 {
-                if pointee.reclaimable { Reclaim.touch(phys) }
-                result = body(phys)
-            } else if offset < pointee.size, offset < pointee.parentLimit, let parent = pointee.parent {
-                up = (parent, parentPosition(offset))
-            } else {
-                result = body(nil)
+        var level = self, at = offset
+        while true {
+            let vmo = level, here = at
+            if vmo.pointee.isAlias {  // K14g
+                level = vmo.pointee.parent!
+                at = vmo.parentPosition(here)
+                continue
             }
+            switch vmo.pointee.kind {
+            case .anonymous: break
+            case .physical, .contiguous:
+                // Fixed pages, except a contiguous VMO's lent ones (K14f),
+                // which read as absent until taken back.
+                return vmo.pointee.lock.withLock { body(vmo.ownLocked(at: here)) }
+            }
+            var result: R? = nil
+            var up: (VmoPointer, UInt64)? = nil
+            vmo.pointee.lock.withLock {
+                let phys = here < vmo.pointee.size ? vmo.pointee.pages.lookup(Int(here / KernelLayout.pageSize)) : 0
+                if phys != 0 {
+                    if vmo.pointee.reclaimable { Reclaim.touch(phys) }
+                    result = body(phys)
+                } else if here < vmo.pointee.size, here < vmo.pointee.parentLimit, let parent = vmo.pointee.parent {
+                    up = (parent, vmo.parentPosition(here))
+                } else {
+                    result = body(nil)
+                }
+            }
+            if let result { return result }
+            (level, at) = up!
         }
-        if let result { return result }
-        let (parent, at) = up!
-        return parent.withContent(at: at, body)
     }
 
     /// The physical page holding byte `offset` if committed (no commit).
@@ -739,7 +764,7 @@ struct Vmo: ~Copyable {
 
     /// Copies into `made` (new: nobody else sees it yet) the pages `source`
     /// shows over [start, +made's size): its own, and with `throughParents`
-    /// its ancestors' where nearer ones have none, as `content(at:)` reads.
+    /// its ancestors' where nearer ones have none, as `withContent` reads.
     /// One level at a time, each under its lock while its pages are copied.
     private static func copyContent(of source: VmoPointer, from start: UInt64, into made: VmoPointer,
                                     throughParents: Bool) throws(VmError) {

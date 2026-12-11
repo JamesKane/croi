@@ -225,14 +225,19 @@ extension VmoPointer {
     /// The pager-backed VMO and offset whose missing page byte `offset`
     /// would read as (its own, or a snapshot ancestor's), if any.
     func pagerGap(at offset: UInt64) -> (VmoPointer, UInt64)? {
-        guard offset < pointee.size, pointee.pager != nil || pointee.readsFromPager else { return nil }
-        if lookup(at: offset) != nil { return nil }
-        if pointee.pager != nil {
-            // A zero interval's pages are nobody's to supply (K14k).
-            return pointee.lock.withLock({ zeroStateLocked(offset) }) != nil ? nil : (self, offset)
+        var level = self, at = offset
+        while true {
+            guard at < level.pointee.size, level.pointee.pager != nil || level.pointee.readsFromPager else { return nil }
+            if level.lookup(at: at) != nil { return nil }
+            if level.pointee.pager != nil {
+                // A zero interval's pages are nobody's to supply (K14k).
+                let vmo = level, here = at
+                return vmo.pointee.lock.withLock({ vmo.zeroStateLocked(here) }) != nil ? nil : (vmo, here)
+            }
+            guard at < level.pointee.parentLimit, let parent = level.pointee.parent else { return nil }  // K14g
+            at = level.parentPosition(at)
+            level = parent
         }
-        guard offset < pointee.parentLimit, let parent = pointee.parent else { return nil }  // K14g
-        return parent.pagerGap(at: parentPosition(offset))
     }
 
     /// A pager VMO page's state (PageDirt; 0 clean). VMO lock held.

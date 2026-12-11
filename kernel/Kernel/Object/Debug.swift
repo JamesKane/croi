@@ -183,7 +183,13 @@ enum Debug {
         guard var mapping = found else { throw .notFound }
         defer { mapping.vmo.release() }
         if write, Vdso.owns(mapping.vmo) { throw .accessDenied }
-        if write, !mapping.rights.contains(.write), case .anonymous = mapping.vmo.pointee.kind {
+        // A write through a read-only mapping goes to a private copy, made
+        // once (Zircon's ForceWritable). Contiguous memory can't be copied
+        // that way (INVALID_ARGS); a physical VMO takes the write itself.
+        if write, !mapping.rights.contains(.write), !mapping.privatized {
+            if case .contiguous = mapping.vmo.pointee.kind { throw .invalidArgs }
+        }
+        if write, !mapping.rights.contains(.write), !mapping.privatized, case .anonymous = mapping.vmo.pointee.kind {
             let original = mapping.vmo
             mapping = try record.privatize(mapping)  // retained for us
             original.release()

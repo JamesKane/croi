@@ -258,6 +258,14 @@ A size or offset a program chooses is never summed with checked arithmetic
 parent there (`parentPosition`), and an address space refuses a region once
 its ids, which are never reused, run out.
 
+## Child chains have no limit (Zircon's)
+
+A program can make a child of a child of a child without end, so nothing
+walks a chain by recursion: `release` frees the ancestors it was the last
+to hold from a list (`deadNext`), and `withContent` and `pagerGap` climb in
+a loop. An alias (a slice or reference of an anonymous VMO) is always one
+step from its root. usertest checks 547-548.
+
 ## VMO slices, ZERO_CHILDREN and handle counts (K13a)
 
 VMO slices, ZERO_CHILDREN and handle counts, K13a (Vmo.swift `init(sliceOf:)`,
