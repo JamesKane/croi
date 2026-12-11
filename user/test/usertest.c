@@ -1067,7 +1067,7 @@ static int64_t exceptions(const startup_t *s) {
     sys(CROI_SYS_HANDLE_CLOSE, vmar, 0, 0, 0, 0);
     spaces++;
   }
-  CHECK(763, (spaces == 300 && full == 0) || (spaces > 200 && full == -4));  // or NO_MEMORY, no panic
+  CHECK(763, spaces == 300 && full == 0);  // 16-bit IDs on QEMU's -cpu max
   while (spaces > 0) sys(CROI_SYS_HANDLE_CLOSE, many[--spaces], 0, 0, 0, 0);
   // A job tree is at most 32 deep below the root (Zircon's).
   uint32_t deep[40], below = s->job;

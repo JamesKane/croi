@@ -17,7 +17,8 @@
 
 // TCR: 48-bit VAs in both halves (T0SZ = T1SZ = 16), 4 KiB granules
 // (TG0 = 0b00, TG1 = 0b10), walks inner/outer WB-WA and inner shareable.
-// IPS is filled in from ID_AA64MMFR0_EL1.PARange.
+// IPS is filled in from ID_AA64MMFR0_EL1.PARange, AS (16-bit ASIDs) from
+// its ASIDBits.
 #define TCR_VALUE 0xb5103510
 
 #define SCTLR_M   (1 << 0)
@@ -170,6 +171,10 @@ croi_arch_enter_kernel:
     msr     mair_el1, x10
     ldr     x10, =TCR_VALUE
     mrs     x11, id_aa64mmfr0_el1
+    ubfx    x12, x11, #4, #4        // ASIDBits: 2 is 16-bit, then TCR.AS
+    cmp     x12, #2
+    cset    x12, eq
+    bfi     x10, x12, #36, #1
     and     x11, x11, #0x7
     bfi     x10, x11, #32, #3
     msr     tcr_el1, x10

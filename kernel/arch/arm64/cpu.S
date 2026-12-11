@@ -350,11 +350,16 @@ arch_user_protection_enable:
 1:  ret
 .size arch_user_protection_enable, . - arch_user_protection_enable
 
-// 8 (TCR_EL1.AS = 0, set by the loader).
+// The width in use: 16 if the loader set TCR_EL1.AS (it does where the CPU
+// has 16-bit ASIDs), else 8.
 .globl arch_asid_bits
 .type arch_asid_bits, %function
 arch_asid_bits:
+    mrs     x1, tcr_el1
     mov     x0, #8
+    mov     x2, #16
+    tst     x1, #(1 << 36)
+    csel    x0, x2, x0, ne
     ret
 .size arch_asid_bits, . - arch_asid_bits
 

@@ -51,7 +51,7 @@ User address spaces and VMOs (K4a, Kernel/Vm/):
   tables (UserLayout: 2 MiB up to the half's top less 1 GiB) sharing the
   kernel half. amd64/rv64 copy the kernel root's upper 256 slots, which
   `populateKernelHalf` fills once at boot and `pinsTopLevel` keeps forever;
-  arm64 uses TTBR0. ASIDs (arm64 8-bit, rv64 probed, amd64 none: CR3
+  arm64 uses TTBR0. ASIDs (arm64 16-bit where the CPU has them, else 8; rv64 probed; amd64 none: CR3
   reload) are recycled with a flush; with all in use a new address space is
   NO_MEMORY (Zircon's; usertest check 763). Threads carry `aspace`; switchAway
   loads the next thread's tables (kernel threads: the kernel's only).

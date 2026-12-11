@@ -887,7 +887,8 @@ enum UserAspaces {
 /// get one each and give it back, flushed, when destroyed. Without ASIDs
 /// (amd64 today, rv64 with ASIDLEN 0) every switch drops the old entries.
 enum Asids {
-    nonisolated(unsafe) private static var inUse = InlineArray<4, UInt64>(repeating: 0)
+    /// One bit an ASID, from the heap (8 KiB at 16 bits).
+    nonisolated(unsafe) private static var inUse: UInt64 = 0
     nonisolated(unsafe) private(set) static var count = 0
     nonisolated(unsafe) private(set) static var flushOnSwitch = false
     nonisolated(unsafe) private static var last = 0
@@ -899,12 +900,23 @@ enum Asids {
     static var keepsEntriesAcrossSwitches: Bool { count > 0 && !flushOnSwitch }
 
     static func initialize() {
-        let bits = min(arch_asid_bits(), 8)  // 256 tracked; arm64 runs with 8-bit ASIDs
+        let bits = min(arch_asid_bits(), 16)
         count = bits == 0 ? 0 : 1 << Int(bits)
         #if arch(riscv64)
         flushOnSwitch = count == 0
         #endif
-        inUse[0] = 1  // ASID 0: kernel-only tables
+        guard count > 0 else { return }
+        let words = (count + 63) / 64
+        guard let raw = unsafe heap.allocate(size: words * 8, alignment: 8) else {
+            panic("aspace: no memory for the ASID bitmap")
+        }
+        unsafe raw.initializeMemory(as: UInt64.self, repeating: 0, count: words)
+        inUse = UInt64(UInt(bitPattern: raw))
+        unsafe word(0).pointee = 1  // ASID 0: kernel-only tables
+    }
+
+    private static func word(_ asid: Int) -> UnsafeMutablePointer<UInt64> {
+        unsafe UnsafeMutablePointer<UInt64>(bitPattern: UInt(inUse))! + asid / 64
     }
 
     /// The next free one after the last handed out, wrapping (Zircon's
@@ -915,8 +927,8 @@ enum Asids {
             var asid = last
             for _ in 1..<count {
                 asid = asid + 1 < count ? asid + 1 : 1
-                guard inUse[asid / 64] & (1 << UInt64(asid % 64)) == 0 else { continue }
-                inUse[asid / 64] |= 1 << UInt64(asid % 64)
+                guard unsafe word(asid).pointee & (1 << UInt64(asid % 64)) == 0 else { continue }
+                unsafe word(asid).pointee |= 1 << UInt64(asid % 64)
                 last = asid
                 return UInt64(asid)
             }
@@ -933,7 +945,7 @@ enum Asids {
         #else
         arch_tlb_invalidate_asid(asid)  // arm64: broadcast
         #endif
-        lock.withLock { inUse[Int(asid) / 64] &= ~(1 << (asid % 64)) }
+        lock.withLock { unsafe word(Int(asid)).pointee &= ~(1 << (asid % 64)) }
     }
 
     private static let invalidate: Ipi.Function = { asid in
