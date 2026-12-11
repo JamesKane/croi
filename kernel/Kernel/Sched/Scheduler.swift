@@ -1269,8 +1269,17 @@ enum Scheduler {
         return own != 0 ? own : thread.pointee.reservation
     }
 
-    private static func allowed(_ thread: ThreadPointer, on cpu: Int) -> Bool {
-        cpus[cpu].ready && thread.pointee.affinity & (1 << UInt64(cpu)) != 0 && cpus[cpu].reservation == tag(thread)
+    /// Whether `thread` belongs on `cpu`: the CPU its reservation was
+    /// admitted on and no other, whatever its mask and tag say; without one,
+    /// a CPU of its mask that takes its tag. `place` finds such a CPU.
+    private static func mayRun(_ thread: ThreadPointer, on cpu: Int) -> Bool {
+        if let context = thread.pointee.context, context.pointee.cpu >= 0 { return context.pointee.cpu == cpu }
+        return thread.pointee.affinity & (1 << UInt64(cpu)) != 0 && takes(cpu, tag(thread))
+    }
+
+    /// Whether `cpu` runs threads of reservation `tag`.
+    private static func takes(_ cpu: Int, _ tag: UInt32) -> Bool {
+        cpus[cpu].ready && cpus[cpu].reservation == tag
     }
 
     /// Sets a CPU's capacity (the user-space power service's privileged
@@ -1565,8 +1574,7 @@ enum Scheduler {
             var cursor = cpus[cpu].fair.head
             while let thread = cursor {
                 cursor = thread.pointee.next
-                guard allowed(thread, on: me) else { continue }
-                if let context = thread.pointee.context, context.pointee.cpu >= 0 { continue }
+                guard mayRun(thread, on: me) else { continue }
                 source = cpu
                 sourceCount = cpus[cpu].fair.count
                 candidate = thread
@@ -1672,12 +1680,12 @@ enum Scheduler {
     private static func place(_ thread: ThreadPointer) -> Int {
         if let context = thread.pointee.context, context.pointee.cpu >= 0 { return context.pointee.cpu }
         let last = thread.pointee.cpu
-        if thread.pointee.effective.discipline == .deadline, allowed(thread, on: last) { return last }
+        if thread.pointee.effective.discipline == .deadline, mayRun(thread, on: last) { return last }
         var best = -1
         var bestLoad = Int.max
         for step in 0..<Smp.count {
             let cpu = (last + step) % Smp.count
-            guard allowed(thread, on: cpu) else { continue }
+            guard mayRun(thread, on: cpu) else { continue }
             let busy = cpus[cpu].current != cpus[cpu].idle ? 1 : 0
             let load = cpus[cpu].queuedCount + busy
             if load == 0 { return cpu }
@@ -1686,8 +1694,12 @@ enum Scheduler {
                 bestLoad = load
             }
         }
-        guard best >= 0 else { panic("sched: no CPU a thread may run on") }
-        return best
+        if best >= 0 { return best }
+        // Its mask names no CPU that takes it (they were reserved for
+        // others): it runs outside the mask, staying put if it can.
+        let tag = tag(thread)
+        for step in 0..<Smp.count where takes((last + step) % Smp.count, tag) { return (last + step) % Smp.count }
+        panic("sched: no CPU a thread may run on")
     }
 
     /// Switches this CPU to its best runnable thread. The caller has set
@@ -1803,9 +1815,8 @@ enum Scheduler {
             thread.pointee.budgetYielded = false
             nextPeriod(thread, now)
         }
-        if allowed(thread, on: me), thread.pointee.context.map({ $0.pointee.cpu < 0 || $0.pointee.cpu == me }) ?? true {
-            enqueue(thread, on: me, now)
-        } else {
+        let cpu = mayRun(thread, on: me) ? me : place(thread)
+        if cpu != me {
             // It may not stay (affinity, a reservation, its context): moved
             // with its lag rebased onto the new CPU's minimum, capped as at a
             // wakeup. It used to keep this CPU's vruntime, and arriving from
@@ -1813,14 +1824,13 @@ enum Scheduler {
             // threads (found with K13j's stealing).
             let lag = max(Int64(bitPattern: thread.pointee.vruntime &- cpus[me].minVruntime), -Int64(targetLatency / 2))
             thread.pointee.lag = lag
-            let cpu = place(thread)
             if thread.pointee.effective.discipline == .fair {
                 let floor = cpus[cpu].minVruntime
                 thread.pointee.vruntime = lag < 0 ? floor &- UInt64(-lag) : floor &+ UInt64(lag)
             }
-            enqueue(thread, on: cpu, now)
             requestPreemption(on: cpu)
         }
+        enqueue(thread, on: cpu, now)
     }
 
     /// The budget ran out before the work was done (ext 3).
@@ -1951,12 +1961,14 @@ enum Scheduler {
             } else if let first = cpus[me].deadline.head, preempts(first, current) {
                 give = true
                 reason = CROI_TRACE_PREEMPT_DEADLINE
+            } else if !mayRun(current, on: me), place(current) != me {
+                // Reserved away from it. Before the slice: alone here it has
+                // none.
+                give = true
+                reason = CROI_TRACE_PREEMPT_RESERVED
             } else if current.pointee.effective.discipline == .fair, cpus[me].sliceTimer == 0 {
                 give = !cpus[me].fair.isEmpty
                 reason = CROI_TRACE_PREEMPT_SLICE
-            } else if !allowed(current, on: me) {
-                give = true  // reserved away from it
-                reason = CROI_TRACE_PREEMPT_RESERVED
             }
             if give, reason != 0 {
                 Trace.event(CROI_TRACE_SCHED, UInt16(CROI_TK_PREEMPT), reason)

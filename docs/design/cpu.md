@@ -323,6 +323,14 @@ log.h; Todhchai ext 3 and 8, its trace export):
   it. Mask 0 or the job's destruction releases. `interrupt_set_affinity`
   skips CPUs reserved for another tag (`mayRoute`); interrupts routed
   before a reservation stay where they are.
+- One rule says where a thread may run (`Scheduler.mayRun`): the CPU its
+  deadline context was admitted on, else a CPU of its mask that takes its
+  tag. Placing, stealing, requeueing and preemption all ask it. A thread
+  whose mask names no CPU that takes it (its CPUs were reserved for others)
+  runs outside the mask, as Zircon runs one whose affinity names no active
+  CPU; it used to panic ("no CPU a thread may run on"). The scheduler
+  self-test pins threads to a CPU and reserves it, alone and two at once;
+  only the queued case failed before (the alone thread moved anyway).
 - object_get_info CROI_INFO_THREAD_TRACE (0x10001, INSPECT): task << 12
   | index, as trace records name the thread. CROI_INFO_DEBUGLOG (0x10002,
   any log handle): records written and records the dumper has finished

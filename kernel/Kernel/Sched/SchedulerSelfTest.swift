@@ -143,6 +143,34 @@ enum SchedulerSelfTest {
         }
         guard stole else { panic("sched self-test: an idle CPU didn't take waiting work") }
 
+        // A CPU reserved away from the threads pinned to it, one alone on
+        // it and then two (one queued): they run outside their mask.
+        if Smp.count >= 3 {
+            for count in 1...2 {
+                let home = 1, tag: UInt32 = 0x7E57
+                stealStop.store(false, ordering: .relaxed)
+                let a = spawn("pinned-a", home, spinRecording, 0)
+                let b = count == 2 ? spawn("pinned-b", home, spinRecording, 1) : spawn("brief", home, worker, 0)
+                Scheduler.sleep(until: Clock.now() + 5 * ms)
+                do throws(Status) {
+                    try Scheduler.setReservation(mask: 1 << UInt64(home), previous: 0, tag: tag)
+                } catch {
+                    panic("sched self-test: no reservation")
+                }
+                stealCpus.store(0, ordering: .relaxed)
+                let giveUp = Clock.now() + 1000 * ms
+                while stealCpus.load(ordering: .relaxed) & ~(1 << UInt64(home)) == 0, Clock.now() < giveUp {
+                    Scheduler.sleep(until: Clock.now() + ms)
+                }
+                let moved = stealCpus.load(ordering: .relaxed) & ~(1 << UInt64(home)) != 0
+                stealStop.store(true, ordering: .relaxed)
+                _ = a.join()
+                _ = b.join()
+                try? Scheduler.setReservation(mask: 0, previous: 1 << UInt64(home), tag: tag)
+                guard moved else { panic("sched self-test: a pinned thread stayed on a reserved CPU") }
+            }
+        }
+
         // Reapers on every CPU free stacks (unmaps, TLB shootdowns) while
         // this thread maps and unmaps kernel memory: masked reaping
         // deadlocked here.
