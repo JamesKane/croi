@@ -395,6 +395,7 @@ private func runSelfTests(_ console: Uart) {
     DeadlineSelfTest.run(console)
     TraceSelfTest.run(console)
     AspaceSelfTest.run(console)
+    AspaceReviewSelfTest.run(console)
     VmoSelfTest.run(console)
     RegionSelfTest.run(console)
     ShootdownSelfTest.run(console)

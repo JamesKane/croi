@@ -62,8 +62,9 @@ struct VmoRecord: ~Copyable {
     /// cache policy stays `.cached`.
     var cachedFirmware = false
     var committedPages: UInt64 = 0
-    /// The address spaces mapping it, once per mapping (for decommit).
-    var mappers = UniqueArray<UInt64>()
+    /// The address spaces mapping it, once each with how many mappings it
+    /// has (for decommit; attribution's distinct count is `mappers.count`).
+    var mappers = UniqueArray<Mapper>()
     /// Ranges pinned for DMA (K9e, a PMT each): their pages stay committed
     /// and in place, and the cache policy stays.
     var pins = UniqueArray<PinRange>()
@@ -377,7 +378,25 @@ enum DiscardState: UInt8 {
     }
 
     func addMapper(_ aspace: UInt64) {
-        pointee.lock.withLock { pointee.mappers.append(aspace) }
+        pointee.lock.withLock { addMapperLocked(aspace) }
+    }
+
+    private func addMapperLocked(_ aspace: UInt64) {
+        for i in 0..<pointee.mappers.count where pointee.mappers[i].aspace == aspace {
+            pointee.mappers[i].mappings += 1
+            return
+        }
+        pointee.mappers.append(Mapper(aspace: aspace, mappings: 1))
+    }
+
+    /// How many mappings of it exist, across address spaces.
+    var mappingCount: UInt64 { pointee.lock.withLock { mappingCountLocked } }
+
+    /// `mappingCount`, VMO lock held.
+    var mappingCountLocked: UInt64 {
+        var total: UInt64 = 0
+        for i in 0..<pointee.mappers.count { total += pointee.mappers[i].mappings }
+        return total
     }
 
     /// `addMapper`, and in the same locked step which pages of [offset,
@@ -386,7 +405,7 @@ enum DiscardState: UInt8 {
     func addMapper(_ aspace: UInt64, lentIn offset: UInt64, _ size: UInt64) -> UniqueArray<UInt64> {
         let saved = pointee.lock.acquire()  // withLock can't return a ~Copyable value
         defer { pointee.lock.release(saved) }
-        pointee.mappers.append(aspace)
+        addMapperLocked(aspace)
         var bits = UniqueArray<UInt64>()
         guard pointee.lentPages > 0, lentBytesLocked(offset, size) > 0 else { return bits }
         let page = KernelLayout.pageSize
@@ -406,8 +425,9 @@ enum DiscardState: UInt8 {
 
     func removeMapper(_ aspace: UInt64) {
         pointee.lock.withLock {
-            for i in 0..<pointee.mappers.count where pointee.mappers[i] == aspace {
-                _ = pointee.mappers.remove(at: i)
+            for i in 0..<pointee.mappers.count where pointee.mappers[i].aspace == aspace {
+                pointee.mappers[i].mappings -= 1
+                if pointee.mappers[i].mappings == 0 { _ = pointee.mappers.remove(at: i) }
                 return
             }
         }
@@ -489,6 +509,29 @@ struct PinRange: Equatable {
     let size: UInt64
 }
 
+/// One address space mapping a VMO, and how many of its mappings.
+struct Mapper {
+    let aspace: UInt64
+    var mappings: UInt64
+}
+
+extension VmoPointer {
+    /// The first committed page at or after byte `offset` and before `end`
+    /// (anonymous VMOs, skipping empty subtrees); a physical or contiguous
+    /// VMO has every page, so `offset` itself.
+    func nextPresent(from offset: UInt64, before end: UInt64) -> UInt64? {
+        guard offset < end else { return nil }
+        guard case .anonymous = pointee.kind else { return offset }
+        let page = KernelLayout.pageSize
+        return pointee.lock.withLock { () -> UInt64? in
+            guard let found = pointee.pages.next(from: Int(offset / page), before: Int((end + page - 1) / page))
+            else { return nil }
+            return UInt64(found.index) * page
+        }
+    }
+
+}
+
 extension VmoPointer {
     /// Removes [offset, offset+size)'s entries from every address space
     /// mapping this VMO (each held by a reference meanwhile, in case it is
@@ -498,13 +541,9 @@ extension VmoPointer {
         var aspaces = UniqueArray<UInt64>()
         pointee.lock.withLock {
             for i in 0..<pointee.mappers.count {
-                let aspace = pointee.mappers[i]
-                var seen = false
-                for j in 0..<aspaces.count where aspaces[j] == aspace { seen = true }
-                if !seen {
-                    UserAspacePointer(address: aspace).retain()
-                    aspaces.append(aspace)
-                }
+                let aspace = pointee.mappers[i].aspace
+                UserAspacePointer(address: aspace).retain()
+                aspaces.append(aspace)
             }
         }
         for i in 0..<aspaces.count {

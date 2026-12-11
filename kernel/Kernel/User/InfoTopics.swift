@@ -318,7 +318,7 @@ extension Syscalls {
             info.size_bytes = size
             info.parent_koid = (vmo.pointee.owner ?? vmo.pointee.parent).map { $0.pointee.koid } ?? 0
             info.num_children = UInt64(vmo.pointee.children)
-            info.num_mappings = UInt64(vmo.pointee.mappers.count)
+            info.num_mappings = vmo.mappingCountLocked
             var flags = via
             switch vmo.pointee.kind {
             case .anonymous:

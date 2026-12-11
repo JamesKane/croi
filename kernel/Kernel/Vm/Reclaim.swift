@@ -121,13 +121,9 @@ enum Reclaim {
         var aspaces = UniqueArray<UInt64>()
         vmo.pointee.lock.withLock {
             for i in 0..<vmo.pointee.mappers.count {
-                let aspace = vmo.pointee.mappers[i]
-                var seen = false
-                for j in 0..<aspaces.count where aspaces[j] == aspace { seen = true }
-                if !seen {
-                    UserAspacePointer(address: aspace).retain()
-                    aspaces.append(aspace)
-                }
+                let aspace = vmo.pointee.mappers[i].aspace
+                UserAspacePointer(address: aspace).retain()
+                aspaces.append(aspace)
             }
         }
         for i in 0..<aspaces.count {

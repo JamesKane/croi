@@ -258,6 +258,40 @@ A size or offset a program chooses is never summed with checked arithmetic
 parent there (`parentPosition`), and an address space refuses a region once
 its ids, which are never reused, run out.
 
+## Bounded work under the address-space lock
+
+The aspace lock is a SpinLock (interrupts masked), so what runs under it is
+bounded; VectraOS later made it a Mutex (its D221), the larger fix, which
+is a decision for the owner and not taken here.
+
+- An address space holds at most `UserAspaces.maxEntries` (16384)
+  mappings and regions; `map`, `allocateRegion`, `mapView` and an unmap
+  that must split are NO_RESOURCES (`VmError.tooMany`) past it. Zircon
+  has no such cap (its VMAR lock is a mutex): a divergence, in
+  zircon-divergences.md. `UserAspaces.entryLimit` is what is enforced,
+  lowered by AspaceReviewSelfTest.
+- A VMO lists each address space once, with its count of mappings
+  (`Mapper`), so task stats' distinct count is O(1) (it was cubic in one
+  VMO's mappings) and `unmapEverywhere` and the harvest need no
+  de-duplication.
+- `mapPresent` (MAP_RANGE, COMMIT, PREFETCH) visits each mapping's present
+  pages (`nextPresent`), clipped to the VMO's size, and drops the lock
+  every `UserAspaces.chunk` (64) pages, finding its place again by address:
+  it walked the range a page at a time, so a one-page VMO mapped over a
+  terabyte held a CPU masked for minutes.
+- `findGap` is one sweep of the sorted mappings and sub-regions;
+  `removeMappings` one pass (it removed one at a time, each shifting the
+  rest).
+- `mapView` checks its refusals (a writable view of a shared read-only
+  page, no room) before the old views go, so a refused view leaves the
+  old one, and a physical or contiguous view that finds no memory for its
+  tables leaves its pages to fault in. Every unmap path releases what it
+  removed even when a later step failed (the references leaked).
+
+AspaceReviewSelfTest checks each (not shown failing on the old code:
+the tests use the new interfaces; the MAP_RANGE one would run for
+minutes).
+
 ## A full heap fails the call (NO_MEMORY)
 
 The records a call creates (objects and their wait queues, a process's

@@ -275,6 +275,9 @@ struct UserAspace: ~Copyable {
             } catch {
                 throw error
             }
+            guard record.pointee.mappings.count + record.pointee.regions.count < UserAspaces.entryLimit else {
+                throw .tooMany
+            }
             // Ids are never reused, so there is a last one.
             guard record.pointee.nextRegion != .max else { throw .outOfMemory }
             record.pointee.jitKeys |= 1 << UInt16(key)
@@ -300,7 +303,9 @@ struct UserAspace: ~Copyable {
     /// Removes a region, its sub-regions and everything mapped in them.
     func destroyRegion(_ id: UInt32) throws(VmError) {
         var released = UniqueArray<UInt64>()
-        try record.pointee.lock.withLock { () throws(VmError) in
+        var failure: VmError? = nil
+        record.pointee.lock.withLock {
+          do throws(VmError) {
             let target = try region(id)
             guard id != Self.root else { throw .invalidArgument }
             try removeMappings(target.base, target.size, collecting: &released)
@@ -314,8 +319,10 @@ struct UserAspace: ~Copyable {
                     i += 1
                 }
             }
+          } catch { failure = error }
         }
         release(released)
+        if let failure { throw failure }
     }
 
     // MARK: Mappings
@@ -355,10 +362,18 @@ struct UserAspace: ~Copyable {
         try checkMapping(vmo, offset, size, rights)
         let pointer = vmo.record
         var released = UniqueArray<UInt64>()
-        try record.pointee.lock.withLock { () throws(VmError) in
+        var failure: VmError? = nil
+        record.pointee.lock.withLock {
+          do throws(VmError) {
             let reservation = try region(id)
             guard reservation.reservation, base % KernelLayout.pageSize == 0, reservation.contains(base, size),
                   Jit.allows(rights, key: reservation.jitKey) else { throw .invalidArgument }
+            // Every refusal comes before the old views go (never a hole): a
+            // view that can't be inserted is the only one left to fail.
+            if pointer.pointee.sharedReadOnly, rights != .read { throw .invalidArgument }
+            guard record.pointee.mappings.count + record.pointee.regions.count + 3 <= UserAspaces.entryLimit else {
+                throw .tooMany  // two splits and the view
+            }
             try removeMappings(base, size, collecting: &released)
             try insert(Mapping(base: base, size: size, vmo: pointer, offset: offset, rights: rights,
                                ceiling: ceiling ?? rights.subtracting(.guarded), region: id,
@@ -366,20 +381,26 @@ struct UserAspace: ~Copyable {
                                // views work as anywhere, so dual views stay usable in
                                // a keyed reservation (threads start write-disabled).
                                key: rights.contains(.write) && rights.contains(.execute) ? reservation.jitKey : 0))
+          } catch { failure = error }
         }
         release(released)
+        if let failure { throw failure }
     }
 
     /// Ext 7: unmaps the views in [at, at+size) of reservation `id`; the
     /// range stays reserved.
     func unmapView(at base: UInt64, size: UInt64, in id: UInt32) throws(VmError) {
         var released = UniqueArray<UInt64>()
-        try record.pointee.lock.withLock { () throws(VmError) in
+        var failure: VmError? = nil
+        record.pointee.lock.withLock {
+          do throws(VmError) {
             let reservation = try region(id)
             guard reservation.reservation, reservation.contains(base, size) else { throw .invalidArgument }
             try removeMappings(base, size, collecting: &released)
+          } catch { failure = error }
         }
-        release(released)
+        release(released)  // what was removed goes even if a later step failed
+        if let failure { throw failure }
     }
 
     /// Unmaps [base, base+size): mappings inside go, ones overlapping an
@@ -388,11 +409,15 @@ struct UserAspace: ~Copyable {
         guard base % KernelLayout.pageSize == 0, size % KernelLayout.pageSize == 0, size > 0,
               UserLayout.contains(base, size) else { throw .invalidArgument }
         var released = UniqueArray<UInt64>()
-        try record.pointee.lock.withLock { () throws(VmError) in
+        var failure: VmError? = nil
+        record.pointee.lock.withLock {
+          do throws(VmError) {
             guard !record.pointee.dead else { throw .dead }
             try removeMappings(base, size, collecting: &released)
+          } catch { failure = error }
         }
         release(released)
+        if let failure { throw failure }
     }
 
     /// Removes the mapping that starts at `base`, whole.
@@ -532,27 +557,35 @@ struct UserAspace: ~Copyable {
     }
 
     /// First fit in `container`, a guard page from each mapping and
-    /// sub-region in it.
+    /// sub-region in it: one sweep of both lists (each sorted by base)
+    /// in base order. An item that ends before the candidate never
+    /// conflicts again, and one that starts past the candidate's end ends
+    /// the search, since the rest start later still.
     private func findGap(_ size: UInt64, _ alignment: UInt64, in container: Region) throws(VmError) -> UInt64 {
         let page = KernelLayout.pageSize
-        var candidate = (container.base + alignment - 1) & ~(alignment - 1)
+        func aligned(_ value: UInt64) -> UInt64 { (value + alignment - 1) & ~(alignment - 1) }
+        var candidate = aligned(container.base)
+        var m = 0, r = 0
         while container.contains(candidate, size) {
-            var bumped = false
-            for i in 0..<record.pointee.mappings.count {
-                let m = record.pointee.mappings[i]
-                if candidate < m.base + m.size + page, m.base < candidate + size + page {
-                    candidate = (m.base + m.size + page + alignment - 1) & ~(alignment - 1)
-                    bumped = true
-                }
+            while r < record.pointee.regions.count, record.pointee.regions[r].parent != container.id { r += 1 }
+            let mapping: (base: UInt64, size: UInt64)? = m < record.pointee.mappings.count
+                ? (record.pointee.mappings[m].base, record.pointee.mappings[m].size) : nil
+            let region: (base: UInt64, size: UInt64)? = r < record.pointee.regions.count
+                ? (record.pointee.regions[r].base, record.pointee.regions[r].size) : nil
+            let item: (base: UInt64, size: UInt64)
+            if let mapping, let region {
+                if mapping.base <= region.base { item = mapping; m += 1 } else { item = region; r += 1 }
+            } else if let mapping {
+                item = mapping
+                m += 1
+            } else if let region {
+                item = region
+                r += 1
+            } else {
+                return candidate
             }
-            for i in 0..<record.pointee.regions.count {
-                let r = record.pointee.regions[i]
-                if r.parent == container.id, candidate < r.base + r.size + page, r.base < candidate + size + page {
-                    candidate = (r.base + r.size + page + alignment - 1) & ~(alignment - 1)
-                    bumped = true
-                }
-            }
-            if !bumped { return candidate }
+            if item.base >= candidate + size + page { return candidate }  // a gap before it
+            if candidate < item.base + item.size + page { candidate = aligned(item.base + item.size + page) }
         }
         throw .noSpace
     }
@@ -561,6 +594,7 @@ struct UserAspace: ~Copyable {
     /// VMO reference and listing this address space on the VMO.
     private func insert(_ mapping: Mapping) throws(VmError) {
         if mapping.vmo.pointee.sharedReadOnly, mapping.rights != .read { throw .invalidArgument }
+        guard record.pointee.mappings.count + record.pointee.regions.count < UserAspaces.entryLimit else { throw .tooMany }
         mapping.holder.retain()
         // A mapper before it is mapped, and a contiguous VMO's lent pages
         // (K14f) read in the same locked step: a decommit either sees the
@@ -592,9 +626,14 @@ struct UserAspace: ~Copyable {
                 // What was mapped before the failure goes too (review fix:
                 // the entries outlived the mapping, and the pages its VMO).
                 try? record.pointee.arch.unmap(virt: mapping.base, size: mapping.size)
-                mapping.vmo.removeMapper(record.address)
-                mapping.holder.release()
-                throw error
+                // No memory for the tables: the pages fault in instead (the
+                // handler maps a physical or contiguous page like any), so
+                // a view never fails for memory once its old ones are gone.
+                guard error == .outOfMemory else {
+                    mapping.vmo.removeMapper(record.address)
+                    mapping.holder.release()
+                    throw error
+                }
             }
         }
         var index = 0
@@ -608,6 +647,9 @@ struct UserAspace: ~Copyable {
         for i in 0..<record.pointee.mappings.count {
             let m = record.pointee.mappings[i]
             guard at > m.base, at < m.base + m.size else { continue }
+            guard record.pointee.mappings.count + record.pointee.regions.count < UserAspaces.entryLimit else {
+                throw .tooMany
+            }
             record.pointee.mappings[i].size = at - m.base
             record.pointee.mapGeneration.add(1, ordering: .releasing)
             m.holder.retain()
@@ -626,18 +668,21 @@ struct UserAspace: ~Copyable {
     private func removeMappings(_ base: UInt64, _ size: UInt64, collecting released: inout UniqueArray<UInt64>) throws(VmError) {
         try split(at: base)
         try split(at: base + size)
-        var i = 0
-        while i < record.pointee.mappings.count {
+        // One pass, keeping the rest in order (remove(at:) in a loop was
+        // quadratic in the mappings).
+        var kept = 0
+        for i in 0..<record.pointee.mappings.count {
             let m = record.pointee.mappings[i]
             if m.base >= base, m.base + m.size <= base + size {
-                _ = record.pointee.mappings.remove(at: i)
                 record.pointee.mapGeneration.add(1, ordering: .releasing)
                 m.vmo.removeMapper(record.address)
                 released.append(m.holder.address)
             } else {
-                i += 1
+                if kept != i { record.pointee.mappings[kept] = m }
+                kept += 1
             }
         }
+        while record.pointee.mappings.count > kept { _ = record.pointee.mappings.popLast() }
         try record.pointee.arch.unmap(virt: base, size: size)
     }
 
@@ -712,25 +757,52 @@ extension UserAspacePointer {
 extension UserAspacePointer {
     /// vmar_op_range's map step (K13e): every page of [base, base+size)
     /// whose VMO has it (its own: a child's untouched pages still fault)
-    /// gets its entry now; a pager VMO's clean pages read only.
+    /// gets its entry now; a pager VMO's clean pages read only. It visits
+    /// each mapping's present pages, not every page of the range (a 4 KiB
+    /// VMO mapped over terabytes is one page), and drops the lock every
+    /// `UserAspaces.chunk` pages, finding its place again by address.
     func mapPresent(_ base: UInt64, _ size: UInt64) {
         let page = KernelLayout.pageSize
-        pointee.lock.withLock {
-            guard !pointee.dead else { return }
-            var at = base
-            while at < base + size {
-                defer { at += page }
-                guard pointee.arch.query(at) == nil else { continue }
-                var found: Mapping? = nil
-                for i in 0..<pointee.mappings.count where pointee.mappings[i].contains(at) { found = pointee.mappings[i] }
-                guard let m = found else { continue }
-                let offset = m.offset + (at - m.base)
-                guard let phys = m.vmo.lookup(at: offset) else { continue }
-                let clean = m.vmo.pointee.pager != nil
-                    && m.vmo.pointee.lock.withLock { m.vmo.dirtLocked(offset) } != PageDirt.dirty
-                let rights = clean ? m.rights.subtracting(.write) : m.rights
-                try? pointee.arch.map(virt: at, phys: phys, size: page, attributes(rights, m.vmo.pointee.cache, key: m.key))
+        let (end, overflow) = base.addingReportingOverflow(size)
+        var at = base
+        while at < (overflow ? UInt64.max : end) {
+            let next = pointee.lock.withLock { () -> UInt64? in
+                guard !pointee.dead else { return nil }
+                // The first mapping that ends after `at` (sorted, disjoint).
+                var low = 0, high = pointee.mappings.count
+                while low < high {
+                    let middle = (low + high) / 2
+                    if pointee.mappings[middle].base + pointee.mappings[middle].size > at { high = middle } else { low = middle + 1 }
+                }
+                guard low < pointee.mappings.count else { return nil }
+                let m = pointee.mappings[low]
+                guard m.base < (overflow ? UInt64.max : end) else { return nil }
+                let start = max(at, m.base)
+                // Clipped to the range, and to the VMO's size (it may have shrunk).
+                var stop = overflow ? m.base + m.size : min(end, m.base + m.size)
+                let vmoSize = m.vmo.pointee.size
+                guard m.offset < vmoSize else { return m.base + m.size }
+                stop = min(stop, m.base + (vmoSize - m.offset))
+                var cursor = start
+                var done = 0
+                while cursor < stop, done < UserAspaces.chunk {
+                    let offset = m.offset + (cursor - m.base)
+                    guard let present = m.vmo.nextPresent(from: offset, before: m.offset + (stop - m.base)) else {
+                        return m.base + m.size  // nothing more in this mapping
+                    }
+                    cursor = m.base + (present - m.offset)
+                    done += 1
+                    defer { cursor += page }
+                    guard pointee.arch.query(cursor) == nil, let phys = m.vmo.lookup(at: present) else { continue }
+                    let clean = m.vmo.pointee.pager != nil
+                        && m.vmo.pointee.lock.withLock { m.vmo.dirtLocked(present) } != PageDirt.dirty
+                    let rights = clean ? m.rights.subtracting(.write) : m.rights
+                    try? pointee.arch.map(virt: cursor, phys: phys, size: page, attributes(rights, m.vmo.pointee.cache, key: m.key))
+                }
+                return cursor < stop ? cursor : m.base + m.size
             }
+            guard let next, next > at else { return }
+            at = next
         }
     }
 }
@@ -742,6 +814,13 @@ func attributes(_ rights: VmRights, _ cache: CachePolicy, key: UInt8 = 0) -> Map
 }
 
 enum UserAspaces {
+    /// Mappings and regions one address space holds (the walks under its
+    /// lock are linear in them). A QEMU desktop boot stays under 64.
+    static let maxEntries = 16384
+    /// What is enforced: `maxEntries`, lowered by a self-test.
+    nonisolated(unsafe) static var entryLimit = maxEntries
+    /// Pages `mapPresent` maps per hold of the lock.
+    static let chunk = 64
     static let live = Atomic<Int>(0)
     /// Faults resolved by paging something in.
     static let faultsResolved = Atomic<Int>(0)
@@ -1067,13 +1146,7 @@ extension VmoPointer {
                 let first = Int(offset / page), end = Int((offset + size + page - 1) / page)
                 bytes = UInt64(pointee.pages.count(from: first, to: end)) * page
             }
-            var spaces: UInt64 = 0
-            for i in 0..<pointee.mappers.count {
-                var seen = false
-                for j in 0..<i where pointee.mappers[j] == pointee.mappers[i] { seen = true }
-                if !seen { spaces += 1 }
-            }
-            return (bytes, spaces)
+            return (bytes, UInt64(pointee.mappers.count))
         }
     }
 }

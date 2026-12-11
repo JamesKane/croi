@@ -940,6 +940,7 @@ extension VmError {
         case .denied, .accessDenied: .accessDenied
         case .unaligned, .outOfRange, .invalidArgument: .invalidArgs
         case .notSupported: .notSupported
+        case .tooMany: .noResources
         }
     }
 }

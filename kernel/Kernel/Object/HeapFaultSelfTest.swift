@@ -1,4 +1,5 @@
 import CKernel
+import Fmt
 import Synchronization
 
 /// The user calls' allocations with the heap failing: each call that makes
