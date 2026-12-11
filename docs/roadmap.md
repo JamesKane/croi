@@ -1368,7 +1368,7 @@ Most of these already hold in croi (see docs/design/):
 
 Still to do:
 - the kernel/user CMake flag split (K6);
-- pinning the Fuchsia reference revision. `../fuchsia` is at
-  `e8b19ec722db74727411b941cf3cd5d1fae5dfc8` (2026-10-09). Zircon's object
+- (done: repinned to `986afef0555e65e6fd35bf8cc3d6a85f8f134df2`,
+  2026-12-11, from `e8b19ec7`, 2026-10-09.) Zircon's object
   layer is partly in Rust, and those versions are often the better model for
   `~Copyable` Swift.

@@ -24,7 +24,11 @@ are gone). Check it before designing a subsystem: several extensions (MSI-capabl
 interrupts, IRQ affinity, scheduling contexts, device-local VMOs, shared
 read-only pages) must be designed in from the start.
 
-Reference source pin: `../fuchsia` at `e8b19ec722db74727411b941cf3cd5d1fae5dfc8`.
+Reference source pin: `../fuchsia` at `986afef0555e65e6fd35bf8cc3d6a85f8f134df2`
+(2026-12-11; was `e8b19ec7`, 2026-10-09). Zircon has moved parts of the
+kernel to Rust since (`job_dispatcher.rs`, `vm_mapping.rs`, arm64's
+`mmu.rs`, `asid_allocator.rs`): read `.rs` before `.cc`. Never check the
+tree out (VectraOS shares it): `git show/grep 986afef0 -- path`.
 
 ## Build
 

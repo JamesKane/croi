@@ -51,7 +51,8 @@ p10, median, p90, p99 and max for port wake and wake error.
 
 The Fuchsia tree is a jiri checkout beside croi, `../fuchsia-jiri`, pinned
 to the integration revision that rolled `fuchsia` to croi's reference
-commit (e8b19ec722, CLAUDE.md). A plain fuchsia.git clone (`../fuchsia`)
+commit (e8b19ec722, CLAUDE.md's old pin; the reference is now 986afef0, and the
+bench tree is moved when it is next rebuilt). A plain fuchsia.git clone (`../fuchsia`)
 can't build: it has no prebuilts and no third-party repos.
 
     cd ..

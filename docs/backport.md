@@ -1,7 +1,7 @@
 # Backports from VectraOS
 
 VectraOS imported croi at dc4cf67 (its e9d7691d) and kept fixing it. This
-is what croi still needs, read from VectraOS's main line up to 2026-12-11.
+is what croi still needs, read from VectraOS's main line up to 2026-12-11 (`8ca7b924` for the section below).
 
 How to read it:
 
@@ -14,6 +14,36 @@ How to read it:
   adapting" means it was written against code croi lacks.
 - Rows from different passes can overlap; merge them when picked up.
 - A backport commit says so with a `Backport-of: <hash>` trailer.
+
+## Since the inventory (read again 2026-12-11, after the repin)
+
+Zircon reference repinned to `986afef0` (CLAUDE.md); every behaviour
+matched so far still holds there (zircon-divergences.md lists them).
+VectraOS moved on after the inventory was read (to `8ca7b924`):
+
+- **D221, `114b8401` (merged `e80a3b95`): an address space's lock is the
+  kernel Mutex**, with a fast path (one word, exchange only; the
+  scheduler lock only when contended) and a pin so the holder stays on its
+  CPU (TLB flushes are by the current CPU). Long maps, unmaps, protects,
+  teardown and harvest are then long syscalls, not a CPU held with
+  interrupts masked. Zircon's is a blocking mutex too, so this moves croi
+  toward it, and it is the root-cause answer to B026/B027 (work a program
+  sizes under a SpinLock). It is a design change, not a patch: the Mutex
+  rewrite (`lib/mutexlife`, with a model check of every order of three
+  threads), `mayRun`/`place` pinning, a fault taken masked answering
+  SHOULD_WAIT, a debug check that no Mutex is taken under a SpinLock. Cost
+  VectraOS accepted: process spawn 3% slower. **A decision for the owner
+  before it is started; B026, B027 and B028 are the smaller alternatives.**
+- Its review classes (docs/review.md) are the checklist for croi's own
+  subsystems, which no backport covers: recursion over what a program
+  builds, a pointer read under a lock and used after it, an error path
+  past a side effect, work a program sizes under a SpinLock, a safety net
+  that isn't there. Done here for the rows above; not yet for sockets,
+  FIFOs, streams, events and the clock objects.
+- VectraOS's own "left open, by choice" list (roadmap.md, 2026-12-10 and
+  2026-12-11): UniqueArray growth traps on an empty heap (as croi's does
+  now, see memory.md); single-step set at THREAD_STARTING isn't armed;
+  `setCachePolicy` can lose a mapping's bytes to an old dirty line.
 
 ## Done
 

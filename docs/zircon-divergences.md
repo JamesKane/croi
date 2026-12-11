@@ -1,12 +1,19 @@
 # croi vs Zircon: known divergences
 
 Every place croi's behaviour or ABI knowingly differs from Zircon at the
-reference pin (`../fuchsia` at `e8b19ec722db74727411b941cf3cd5d1fae5dfc8`),
+reference pin (`../fuchsia` at `986afef0555e65e6fd35bf8cc3d6a85f8f134df2`),
 gathered from docs/design/ and docs/roadmap.md and maintained alongside them:
 a change that adds, removes or settles a divergence updates this file too.
 Each entry gives its kind: **deliberate** (a croi design choice), **not
 yet** (a Zircon feature croi hasn't implemented) or **quirk parity** (croi
 matches the pinned tree where upstream docs or expectations say otherwise).
+
+Repinned 2026-12-11 from `e8b19ec7` (2026-10-09): the entries below were
+written against the old pin and are rechecked against the new one as each
+is touched. Checked at the new pin so far: job tree height 32 and
+OUT_OF_RANGE, ASID exhaustion as NO_MEMORY, debugger writes through a
+private copy made once and refused for contiguous VMOs, ENLARGE on a
+page-table split, deferred dispatcher deletion.
 
 ## Scope
 
