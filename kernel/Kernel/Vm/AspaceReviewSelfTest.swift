@@ -16,9 +16,9 @@ enum AspaceReviewSelfTest {
 
             step = 1
             // MAP_RANGE visits the present pages: a VMO of four pages (one
-            // committed) mapped over a terabyte is one page of work, not
+            // committed) mapped over 64 GiB is one page of work, not
             // 2^28 (it held the lock, masked, for minutes).
-            let huge: UInt64 = 1 << 40
+            let huge: UInt64 = 1 << 36  // rv64 Sv39 has 2^38 of user space
             let sparse = try Vmo(anonymous: 4 * page)
             let at = try a.map(sparse, size: huge, rights: .read | .write)
             try sparse.commit(offset: page, size: page)
