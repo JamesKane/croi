@@ -323,6 +323,14 @@ page-table split, deferred dispatcher deletion.
   numbers past NEW_PAGER that no call checks) with NOT_SUPPORTED; Zircon
   accepts them. Kind: deliberate (a policy that silently does nothing is
   worse). Impact: none until a call enforces one.
+- **Error order: a user pointer before the handle** — port_wait and
+  port_queue check the user pointer before looking the handle up, so a bad handle
+  with a bad pointer is INVALID_ARGS, where Zircon (port.rs) answers
+  BAD_HANDLE or WRONG_TYPE first and touches the pointer last. task_suspend
+  on a handle that isn't a task is ACCESS_DENIED (Zircon: from the token's
+  creation). Kind: gap. Impact: the status of a call with two faults. Pinned
+  as it is by usertest mode 19 (docs/design/user.md); changing it is an
+  ABI change, so a separate decision.
 - **A fatal page fault's synth_code** is NOT_FOUND or ACCESS_DENIED only;
   Zircon reports the pager's or the VMM's own status for other causes.
   Kind: gap. Impact: a debugger can't tell an out-of-memory fault.

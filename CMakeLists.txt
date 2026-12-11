@@ -71,15 +71,16 @@ endif()
 # Boots through the loader into the kernel, which reports and idles; then
 # checks the pattern the kernel drew on the framebuffer.
 set(_fb_dump ${CMAKE_BINARY_DIR}/qemu/framebuffer.ppm)
+set(_smoke_log ${CMAKE_BINARY_DIR}/boot-smoke.log)
 add_test(NAME boot-smoke
-  COMMAND ${CROI_QEMU} --test "${CROI_BOOT_DONE}" --screendump ${_fb_dump}
+  COMMAND ${CROI_QEMU} --test "${CROI_BOOT_DONE}" --screendump ${_fb_dump} --log ${_smoke_log}
           ${CROI_ARCH} ${CROI_ESP_DIR} ${CMAKE_BINARY_DIR}/qemu ${CROI_EDK2_DIR})
 set_tests_properties(boot-smoke PROPERTIES TIMEOUT 120 FIXTURES_SETUP "framebuffer;smoke-boot")
 # The statuses the self-tests' programs saw each system call return in that
 # boot are ones recorded for the arch (tests/syscall-statuses): a new one is
 # a change of the ABI as a program outside croi's tests sees it.
 add_test(NAME syscall-statuses
-  COMMAND ${CMAKE_COMMAND} -DLOG=${CMAKE_BINARY_DIR}/qemu/console.log
+  COMMAND ${CMAKE_COMMAND} -DLOG=${_smoke_log}
           -DALLOWED=${CMAKE_SOURCE_DIR}/tests/syscall-statuses/${CROI_ARCH}.txt
           -DHEADER=${CMAKE_SOURCE_DIR}/user/include/croi/syscall.h
           -P ${CMAKE_SOURCE_DIR}/cmake/CheckSyscallStatuses.cmake)

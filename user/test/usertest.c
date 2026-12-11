@@ -6362,6 +6362,139 @@ __attribute__((noinline)) static uint64_t spin3(uint64_t ns) {
 __attribute__((noinline)) static uint64_t spin2(uint64_t ns) { return spin3(ns) + 1; }
 __attribute__((noinline)) static uint64_t spin1(uint64_t ns) { return spin2(ns) + 1; }
 
+// Which status wins when a call has two things wrong, and how far a batch
+// goes past a failed item: part of the ABI as a program sees it, though no
+// call's description says it (VectraOS's PrecedenceChecks, for croi's
+// calls). Each expectation is what the kernel does; Zircon's order was
+// checked for the ones noted. A mismatch is printed with its call, then
+// fails the check numbered 790+. Mode 19.
+// One debug_write is one log line: build the whole message first.
+static uint64_t prec_text(char *to, uint64_t at, const char *text) {
+  while (*text) to[at++] = *text++;
+  return at;
+}
+
+static uint64_t prec_number(char *to, uint64_t at, int64_t value) {
+  char digits[24];
+  int n = 0;
+  uint64_t v = value < 0 ? (uint64_t)-value : (uint64_t)value;
+  do digits[n++] = (char)('0' + v % 10); while ((v /= 10) != 0);
+  if (value < 0) to[at++] = '-';
+  while (n > 0) to[at++] = digits[--n];
+  return at;
+}
+
+static void prec_at(int *failed, int n, int64_t got, int64_t want, const char *what) {
+  if (got == want) return;
+  char line[160];
+  uint64_t at = prec_text(line, 0, "precedence: ");
+  at = prec_text(line, at, what);
+  at = prec_text(line, at, ": got ");
+  at = prec_number(line, at, got);
+  at = prec_text(line, at, ", want ");
+  at = prec_number(line, at, want);
+  sys(CROI_SYS_DEBUG_WRITE, (uint64_t)line, at, 0, 0, 0);
+  if (!*failed) *failed = n;
+}
+
+static int64_t precedence(void) {
+  int failed = 0;
+#define prec(n, got, want, what) prec_at(&failed, n, got, want, what)
+  enum : uint64_t { nothing = 0xFFFFFFFC, nowhere = 0x10 };
+  uint32_t event = 0, weak = 0, port = 0, weak_port = 0, out = 0;
+  croi_port_packet_t packet = {0};
+  prec(790, sys(CROI_SYS_EVENT_CREATE, 0, (uint64_t)&event, 0, 0, 0), 0, "an event");
+  // The same objects, with no right to read, write, signal or destroy.
+  prec(790, sys(CROI_SYS_HANDLE_DUPLICATE, event, RIGHT_DUPLICATE | RIGHT_TRANSFER, (uint64_t)&weak, 0, 0), 0,
+       "a weak event");
+  prec(790, sys(CROI_SYS_PORT_CREATE, 0, (uint64_t)&port, 0, 0, 0), 0, "a port");
+  prec(790, sys(CROI_SYS_HANDLE_DUPLICATE, port, RIGHT_DUPLICATE | RIGHT_TRANSFER, (uint64_t)&weak_port, 0, 0), 0,
+       "a weak port");
+
+  // Ports.
+  // croi checks a user pointer before the handle (Zircon: the handle first;
+  // zircon-divergences.md); fixing it is a change of the ABI.
+  prec(791, sys(CROI_SYS_PORT_WAIT, nothing, 0, nowhere, 0, 0), ERR_INVALID_ARGS, "port_wait: the packet before the port");
+  prec(791, sys(CROI_SYS_PORT_WAIT, nothing, 0, (uint64_t)&packet, 0, 0), ERR_BAD_HANDLE, "port_wait: no port");
+  prec(791, sys(CROI_SYS_PORT_WAIT, event, 0, (uint64_t)&packet, 0, 0), ERR_WRONG_TYPE, "port_wait: not a port");
+  prec(791, sys(CROI_SYS_PORT_WAIT, weak_port, 0, (uint64_t)&packet, 0, 0), ERR_ACCESS_DENIED,
+       "port_wait: rights before the deadline");
+  prec(791, sys(CROI_SYS_PORT_WAIT, port, 0, nowhere, 0, 0), ERR_INVALID_ARGS, "port_wait: the packet");
+  prec(791, sys(CROI_SYS_PORT_QUEUE, nothing, nowhere, 0, 0, 0), ERR_INVALID_ARGS, "port_queue: the packet before the port");
+  prec(791, sys(CROI_SYS_PORT_QUEUE, event, nowhere, 0, 0, 0), ERR_INVALID_ARGS, "port_queue: the packet before the type");
+  prec(791, sys(CROI_SYS_PORT_QUEUE, port, nowhere, 0, 0, 0), ERR_INVALID_ARGS, "port_queue: the packet");
+  prec(792, sys(CROI_SYS_PORT_CANCEL, nothing, nothing, 1, 0, 0), ERR_BAD_HANDLE, "port_cancel: neither handle");
+  prec(792, sys(CROI_SYS_PORT_CANCEL, event, nothing, 1, 0, 0), ERR_WRONG_TYPE, "port_cancel: port before source");
+  prec(792, sys(CROI_SYS_PORT_CANCEL, weak_port, nothing, 1, 0, 0), ERR_ACCESS_DENIED,
+       "port_cancel: the port's rights before the source");
+  prec(792, sys(CROI_SYS_PORT_CANCEL, port, nothing, 1, 0, 0), ERR_BAD_HANDLE, "port_cancel: no source");
+  prec(792, sys(CROI_SYS_PORT_CANCEL, port, event, 1, 0, 0), ERR_NOT_FOUND, "port_cancel: nothing bound");
+  prec(793, sys(CROI_SYS_PORT_CREATE, 1u << 31, nowhere, 0, 0, 0), ERR_INVALID_ARGS, "port_create: both bad");
+  prec(793, sys(CROI_SYS_PORT_CREATE, 1u << 31, (uint64_t)&out, 0, 0, 0), ERR_INVALID_ARGS, "port_create: options");
+  prec(793, sys(CROI_SYS_OBJECT_WAIT_ASYNC, nothing, port, 1, 1, 0), ERR_BAD_HANDLE, "wait_async: the handle");
+  prec(793, sys(CROI_SYS_OBJECT_WAIT_ASYNC, event, nothing, 1, 1, 0), ERR_BAD_HANDLE, "wait_async: the port");
+  prec(793, sys(CROI_SYS_OBJECT_WAIT_ASYNC, event, event, 1, 1, 0), ERR_WRONG_TYPE, "wait_async: not a port");
+  prec(793, sys(CROI_SYS_OBJECT_WAIT_ASYNC, weak, port, 1, 1, 0), ERR_ACCESS_DENIED, "wait_async: the source's rights");
+
+  // Tasks.
+  prec(794, sys(CROI_SYS_TASK_KILL, weak, 0, 0, 0, 0), ERR_ACCESS_DENIED, "task_kill: rights before type");
+  prec(794, sys(CROI_SYS_TASK_KILL, event, 0, 0, 0, 0), ERR_ACCESS_DENIED, "task_kill: not a task");
+  prec(794, sys(CROI_SYS_TASK_SUSPEND, nothing, nowhere, 0, 0, 0), ERR_BAD_HANDLE, "task_suspend: handle before out");
+  prec(794, sys(CROI_SYS_TASK_SUSPEND, weak, nowhere, 0, 0, 0), ERR_ACCESS_DENIED, "task_suspend: rights before out");
+  // A non-task is refused as ACCESS_DENIED, not WRONG_TYPE (a quirk, as task_kill's).
+  prec(794, sys(CROI_SYS_TASK_SUSPEND, event, nowhere, 0, 0, 0), ERR_ACCESS_DENIED, "task_suspend: type before out");
+  prec(795, sys(CROI_SYS_JOB_CREATE, nothing, 1, nowhere, 0, 0), ERR_INVALID_ARGS, "job_create: options before the job");
+  prec(795, sys6(CROI_SYS_THREAD_CREATE, nothing, 0, 0, 1, nowhere, 0), ERR_INVALID_ARGS,
+       "thread_create: options before the process");
+  prec(795, sys6(CROI_SYS_THREAD_CREATE, nothing, 0, 0, 0, (uint64_t)&out, 0), ERR_BAD_HANDLE,
+       "thread_create: no process");
+  prec(795, sys6(CROI_SYS_THREAD_CREATE, event, 0, 0, 0, nowhere, 0), ERR_INVALID_ARGS,
+       "thread_create: out before the process's type");
+  prec(795, sys(CROI_SYS_THREAD_START, event, 0, 0, 0, 0), ERR_WRONG_TYPE, "thread_start: not a thread");
+  prec(795, sys6(CROI_SYS_PROCESS_START, event, nothing, 0, 0, 0, 0), ERR_WRONG_TYPE,
+       "process_start: the process before the thread");
+
+  // Channels.
+  uint8_t byte = 0;
+  uint32_t actuals[2] = {0, 0};
+  prec(796, sys6(CROI_SYS_CHANNEL_WRITE, nothing, 0, nowhere, 1, 0, 0), ERR_BAD_HANDLE,
+       "channel_write: channel before bytes");
+  prec(796, sys6(CROI_SYS_CHANNEL_WRITE, event, 0, nowhere, 1, 0, 0), ERR_WRONG_TYPE,
+       "channel_write: type before bytes");
+  prec(796, sys6(CROI_SYS_CHANNEL_READ, nothing, 0, nowhere, 0, 1, (uint64_t)actuals), ERR_BAD_HANDLE,
+       "channel_read: channel before bytes");
+  uint32_t near = 0, far = 0;
+  prec(796, sys(CROI_SYS_CHANNEL_CREATE, 1, nowhere, nowhere, 0, 0), ERR_INVALID_ARGS, "channel_create: both bad");
+  prec(796, sys(CROI_SYS_CHANNEL_CREATE, 0, (uint64_t)&near, (uint64_t)&far, 0, 0), 0, "a channel");
+  prec(796, sys6(CROI_SYS_CHANNEL_WRITE, near, 0, nowhere, 1, 0, 0), ERR_INVALID_ARGS, "channel_write: bad bytes");
+  prec(796, sys6(CROI_SYS_CHANNEL_WRITE, near, 1u << 31, (uint64_t)&byte, 1, 0, 0), ERR_INVALID_ARGS,
+       "channel_write: options");
+  prec(796, sys(CROI_SYS_HANDLE_CLOSE, far, 0, 0, 0, 0), 0, "the far end closes");
+  prec(796, sys6(CROI_SYS_CHANNEL_WRITE, near, 0, nowhere, 1, 0, 0), ERR_INVALID_ARGS,
+       "channel_write: bytes before the closed peer");
+  prec(796, sys6(CROI_SYS_CHANNEL_WRITE, near, 0, (uint64_t)&byte, 1, 0, 0), ERR_PEER_CLOSED,
+       "channel_write: the closed peer");
+  prec(796, sys6(CROI_SYS_CHANNEL_READ, near, 0, nowhere, 0, 1, (uint64_t)actuals), ERR_PEER_CLOSED,
+       "channel_read: the closed peer before bytes");
+  prec(796, sys(CROI_SYS_HANDLE_CLOSE, near, 0, 0, 0, 0), 0, "the near end closes");
+
+  // Batches: handle_close_many goes on past a bad handle.
+  uint32_t spare = 0;
+  prec(797, sys(CROI_SYS_HANDLE_DUPLICATE, event, RIGHT_SAME, (uint64_t)&spare, 0, 0), 0, "a spare handle");
+  uint32_t handles[2] = {(uint32_t)nothing, spare};
+  prec(797, sys(CROI_SYS_HANDLE_CLOSE_MANY, (uint64_t)handles, 2, 0, 0, 0), ERR_BAD_HANDLE,
+       "handle_close_many: the bad handle's status");
+  prec(797, sys(CROI_SYS_HANDLE_CLOSE, spare, 0, 0, 0, 0), ERR_BAD_HANDLE,
+       "handle_close_many: and the one after it closed");
+
+  sys(CROI_SYS_HANDLE_CLOSE, weak, 0, 0, 0, 0);
+  sys(CROI_SYS_HANDLE_CLOSE, weak_port, 0, 0, 0, 0);
+  sys(CROI_SYS_HANDLE_CLOSE, port, 0, 0, 0, 0);
+  sys(CROI_SYS_HANDLE_CLOSE, event, 0, 0, 0, 0);
+  #undef prec
+  return failed ? failed : 0x600D;
+}
+
 // Entered straight from the kernel with a 16-byte aligned stack. On amd64
 // a C function expects to have been called (8 off), so _start is a stub
 // that calls test_main, as a crt0 would.
@@ -6397,6 +6530,7 @@ __attribute__((section(".text.start"))) [[noreturn]] void _start(uint64_t mode, 
 #if defined(__x86_64__) || defined(__aarch64__) || defined(__riscv)
             : mode == 18 ? iommu_test((const startup_t *)handle)
 #endif
+            : mode == 19 ? precedence()
             : mode >= 0x400 ? child((uint32_t)mode, handle, vdso_base)
                         : objects());
 }

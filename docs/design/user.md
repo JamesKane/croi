@@ -258,12 +258,12 @@ kernel/Kernel/User/SyscallStatuses.swift: one atomic mask per call number,
 recorded where a result is written back, so a restarted call counts once)
 and prints the set after the self-tests, as `sysst:` lines. Lean boots
 record nothing. The ctest `syscall-statuses` (after `boot-smoke`, whose
-console `tools/qemu.sh` leaves in `<work>/console.log`) compares the report
+console `tools/qemu.sh --log` writes to `build/<arch>/boot-smoke.log`) compares the report
 with `tests/syscall-statuses/<arch>.txt` through
 `cmake/CheckSyscallStatuses.cmake` and fails on a result not listed there;
 its output (`ctest -V`) also lists the calls the self-tests never reach and
 those that only ever succeed. After a meant change, boot-smoke and run the
-script with `-DUPDATE=1` (`-DLOG=build/<arch>/qemu/console.log
+script with `-DUPDATE=1` (`-DLOG=build/<arch>/boot-smoke.log
 -DALLOWED=tests/syscall-statuses/<arch>.txt
 -DHEADER=user/include/croi/syscall.h`); it only adds, so run it after a
 few boots to catch results that depend on timing, and edit by hand to drop
@@ -280,8 +280,22 @@ of behaviour, not behaviour that was already wrong. What they don't see:
   and test hooks (6), whose results are values;
 - calls made after the report (userboot's and bin/m2's).
 
-Which of two errors wins, and how far a batch goes, are not pinned:
-VectraOS's `PrecedenceChecks` have no croi counterpart yet.
+### Which of two errors wins
+
+usertest mode 19 (`precedence()`, run as `ProcessSelfTest.runPrecedence`;
+checks 790-797, each mismatch printed with its call) pins what no call's
+description says: which status a call with two faults returns, and how far
+a batch goes past a bad item. It covers ports (port_create, wait, queue,
+cancel, object_wait_async), tasks (task_kill, task_suspend, job_create,
+thread_create and start, process_start), channels (create, write and read,
+before and after the peer closes) and handle_close_many (it closes the
+handles after a bad one). Expectations are what croi does, checked against
+Zircon's `.rs` where it differed: two orders differ from Zircon's (a user
+pointer is checked before the handle in port_wait and port_queue;
+task_suspend on a non-task is ACCESS_DENIED) and are pinned as they are,
+listed in zircon-divergences.md; changing one is an ABI change and a
+separate decision. Other calls' orderings aren't pinned yet: sockets, FIFOs,
+streams, VMOs and VMARs, futexes and the info calls.
 
 ### The frozen ABI facts
 

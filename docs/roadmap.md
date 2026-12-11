@@ -17,17 +17,20 @@ Not planned: the hypervisor, IOB, restricted mode, membarrier, non-UEFI
 boot, devicetree. (croi has its own ktrace and sampler calls instead of
 Zircon's.)
 
-## 1. The ABI seen from outside: done 2026-12-11, one part left
+## 1. The ABI seen from outside: done 2026-12-11
 
-Done: the record of the statuses each syscall returns on the smoke boot
-(`syscall-statuses`, `tests/syscall-statuses`) and the frozen ABI facts
-(`abi-facts`, `tests/abi`); docs/design/user.md, "The ABI as a program
-outside croi's tests sees it", says what each sees and doesn't.
+The record of the statuses each syscall returns on the smoke boot
+(`syscall-statuses`, `tests/syscall-statuses`), the frozen ABI facts
+(`abi-facts`, `tests/abi`) and the error-order checks (usertest mode 19)
+are in; docs/design/user.md, "The ABI as a program outside croi's tests
+sees it", says what each sees and doesn't. Follow-ups, not blocking:
 
-Left, from VectraOS's `PrecedenceChecks`: pin which of two errors wins and
-how far a batch goes for handles, ports and binding, channels and tasks
-(a status record sees only paths the tests take, and not which of two
-statuses came back).
+- Extend the error-order checks to sockets, FIFOs, streams, VMOs, VMARs,
+  futexes and the info calls (with item 2's review of those subsystems).
+- Two orders differ from Zircon's and are pinned as they are (a user
+  pointer before the handle in port_wait/port_queue; task_suspend on a
+  non-task is ACCESS_DENIED): decide whether to follow Zircon, as an ABI
+  change.
 
 ## 2. Review croi's own subsystems against VectraOS's classes
 

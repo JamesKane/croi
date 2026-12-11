@@ -430,6 +430,7 @@ private func runSelfTests(_ console: Uart) {
     ProcessSelfTest.runIommu(console)
     ProcessSelfTest.runMemoryStats(console)
     ProcessSelfTest.runCounters(console)
+    ProcessSelfTest.runPrecedence(console)
     ProcessSelfTest.runTimelines(console)
     ProcessSelfTest.runDeadlineWakeups(console)
     ProcessSelfTest.runExtensions(console)

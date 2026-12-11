@@ -75,8 +75,9 @@ From VectraOS's component review (its docs/review.md):
 ## Ported: the safety nets (2026-12-11)
 
 VectraOS's record of each syscall's statuses and its frozen ABI facts are in
-croi (`syscall-statuses`, `abi-facts`; docs/design/user.md). Its
-`PrecedenceChecks` (which of two errors wins, how far a batch goes) are not.
+croi (`syscall-statuses`, `abi-facts`; docs/design/user.md), and its
+`PrecedenceChecks` (which of two errors wins, how far a batch goes) as
+usertest mode 19, for ports, tasks, channels and handle_close_many.
 
 ## Not covered by any backport
 

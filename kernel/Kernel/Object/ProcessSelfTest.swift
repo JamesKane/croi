@@ -296,6 +296,21 @@ enum ProcessSelfTest {
         console.write("a close, port packets (at once, later, cancelled)\n")
     }
 
+    /// Which status wins when a call has two things wrong (mode 19; the user
+    /// program prints each mismatch, docs/design/user.md).
+    static func runPrecedence(_ console: Uart) {
+        let before = Counts()
+        let exitCode = runInProcess(mode: 19)
+        guard exitCode == 0x600D else {
+            console.write("  precedence: user program failed check ")
+            console.write(decimal: UInt64(bitPattern: exitCode))
+            console.write("\n")
+            panic("precedence self-test: user side")
+        }
+        before.expectUnchanged(console)
+        console.write("  precedence: ports, tasks, channels and batches\n")
+    }
+
     /// K10b: display timelines from user mode (mode 15).
     static func runTimelines(_ console: Uart) {
         let before = Counts()
