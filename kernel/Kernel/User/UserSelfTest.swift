@@ -24,7 +24,7 @@ enum UserSelfTest {
             aspace = space.record.address
             let size = (croi_user_test_size() + KernelLayout.pageSize - 1) & ~(KernelLayout.pageSize - 1)
             let code = try Vmo(anonymous: size)
-            code.writeBytes(at: 0, from: croi_user_test_address(), count: croi_user_test_size())
+            code.writeCode(at: 0, from: croi_user_test_address(), count: croi_user_test_size())
             _ = try space.map(code, size: size, at: codeAt, rights: .read | .execute)
             let stack = try Vmo(anonymous: stackSize)
             _ = try space.map(stack, size: stackSize, at: stackAt, rights: .read | .write)

@@ -41,6 +41,8 @@ enum : int64_t {  // return codes of processes the kernel ended (Zircon's)
 
 enum : uint32_t {  // signals
   CROI_SIGNAL_TASK_TERMINATED = 1u << 3,
+  CROI_SIGNAL_JOB_NO_JOBS = 1u << 4,
+  CROI_SIGNAL_JOB_NO_PROCESSES = 1u << 5,
   CROI_SIGNAL_THREAD_RUNNING = 1u << 4,
 };
 
@@ -183,6 +185,8 @@ typedef struct {
 // Job policy (Zircon's ZX_POL_*): conditions, actions, options.
 enum : uint32_t {
   CROI_POL_BAD_HANDLE = 0,
+  CROI_POL_WRONG_OBJECT = 1,
+  CROI_POL_VMAR_WX = 2,  // not enforced: job_set_policy refuses it (NOT_SUPPORTED)
   CROI_POL_NEW_ANY = 3,
   CROI_POL_NEW_VMO = 4,
   CROI_POL_NEW_CHANNEL = 5,

@@ -32,6 +32,8 @@ struct JobObject: ~Copyable {
     /// Child processes and jobs (not retained: each removes itself).
     var children = UniqueArray<UInt64>()
     var dead = false
+    /// Killed and childless: TERMINATED asserted, once.
+    var terminated = false
     /// How many levels may still be made below it: the root's is
     /// `Processes.rootHeight`, each child's one less (Zircon's max_height).
     var height: UInt32 = 0
@@ -273,6 +275,7 @@ enum Processes {
     static func initialize() {
         guard let job = Objects.allocate(JobObject(parent: nil)) else { panic("process: no memory for the root job") }
         JobPointer(object: job).pointee.height = rootHeight
+        job.header.signals = Signals.jobNoJobs | Signals.jobNoProcesses  // no children yet
         rootJob = job
     }
 
@@ -291,6 +294,7 @@ enum Processes {
             throw .noMemory
         }
         JobPointer(object: job).pointee.height = parentJob.pointee.height - 1
+        job.header.signals = Signals.jobNoJobs | Signals.jobNoProcesses  // no children yet
         // The policy and the reservation are the parent's as it adds the
         // child: job_set_policy and job_set_cpu_reservation refuse a job with
         // children, so neither can change after.
@@ -299,6 +303,7 @@ enum Processes {
             JobPointer(object: job).pointee.policy = parentJob.pointee.policy
             parentJob.pointee.children.append(job.address)
             JobPointer(object: job).pointee.reservation = parentJob.pointee.reservation
+            updateChildSignalsLocked(parent)
             return true
         }
         guard added else {
@@ -338,27 +343,69 @@ enum Processes {
             try? Scheduler.setReservation(mask: 0, previous: job.pointee.reservedCpus, tag: job.pointee.reservation)
         }
         if let parent = job.pointee.parent {
-            let (cpu, queue) = (job.pointee.deadCpu, job.pointee.deadQueue)
-            parent.header.lock.withLock {
-                JobPointer(object: parent).pointee.deadCpu += cpu
-                JobPointer(object: parent).pointee.deadQueue += queue
-            }
-            removeChild(object, from: parent)
+            // Left already if it was killed and emptied: then this does nothing.
+            if leave(object, from: parent) { finish(job: parent) }
             parent.release()
         }
         Objects.free(object, as: JobObject.self)
     }
 
-    private static func removeChild(_ child: ObjectPointer, from parent: ObjectPointer) {
-        let job = JobPointer(object: parent)
-        let empty = parent.header.lock.withLock { () -> Bool in
-            for i in 0..<job.pointee.children.count where job.pointee.children[i] == child.address {
-                _ = job.pointee.children.remove(at: i)
+    /// NO_JOBS and NO_PROCESSES each follow the kind of child there is.
+    /// Object lock held.
+    private static func updateChildSignalsLocked(_ object: ObjectPointer) {
+        let job = JobPointer(object: object)
+        var jobs = false, processes = false
+        for i in 0..<job.pointee.children.count {
+            switch ObjectPointer(address: job.pointee.children[i]).header.type {
+            case .job: jobs = true
+            default: processes = true
+            }
+        }
+        object.updateSignalsLocked(clear: (jobs ? Signals.jobNoJobs : 0) | (processes ? Signals.jobNoProcesses : 0),
+                                   set: (jobs ? 0 : Signals.jobNoJobs) | (processes ? 0 : Signals.jobNoProcesses))
+    }
+
+    /// A dead child leaves its parent's list, once (its runtime joins the
+    /// parent's sums), and the parent's signals follow. True when the
+    /// parent was killed and has no child left: `finish` it.
+    private static func leave(_ child: ObjectPointer, from parent: ObjectPointer) -> Bool {
+        let pj = JobPointer(object: parent)
+        return parent.header.lock.withLock { () -> Bool in
+            var found = false
+            for i in 0..<pj.pointee.children.count where pj.pointee.children[i] == child.address {
+                _ = pj.pointee.children.remove(at: i)
+                found = true
                 break
             }
-            return job.pointee.children.isEmpty
+            guard found else { return false }
+            if child.header.type == .job {
+                pj.pointee.deadCpu += JobPointer(object: child).pointee.deadCpu
+                pj.pointee.deadQueue += JobPointer(object: child).pointee.deadQueue
+            } else {
+                pj.pointee.deadCpu += ProcessPointer(object: child).pointee.deadCpu
+                pj.pointee.deadQueue += ProcessPointer(object: child).pointee.deadQueue
+            }
+            updateChildSignalsLocked(parent)
+            return pj.pointee.dead && pj.pointee.children.isEmpty
         }
-        if empty { parent.updateSignals(clear: 0, set: Signals.jobNoProcesses | Signals.jobNoJobs) }
+    }
+
+    /// A killed job with no child left is terminated (Zircon's DEAD), and
+    /// then it leaves its own parent, up the tree (at most `rootHeight`).
+    private static func finish(job first: ObjectPointer) {
+        var object = first
+        while true {
+            let job = JobPointer(object: object)
+            let terminating = object.header.lock.withLock { () -> Bool in
+                guard job.pointee.dead, job.pointee.children.isEmpty, !job.pointee.terminated else { return false }
+                job.pointee.terminated = true
+                return true
+            }
+            guard terminating else { return }
+            object.updateSignals(clear: 0, set: Signals.taskTerminated)
+            guard let parent = job.pointee.parent, leave(object, from: parent) else { return }
+            object = parent
+        }
     }
 
     // MARK: Processes
@@ -401,9 +448,9 @@ enum Processes {
             guard !JobPointer(object: job).pointee.dead else { return false }
             JobPointer(object: job).pointee.children.append(process.address)
             ProcessPointer(object: process).pointee.reservation = JobPointer(object: job).pointee.reservation
+            updateChildSignalsLocked(job)
             return true
         }
-        if added { job.updateSignals(clear: Signals.jobNoProcesses, set: 0) }
         guard added else {
             process.release()
             throw .badState
@@ -424,12 +471,8 @@ enum Processes {
     static func destroyProcess(_ object: ObjectPointer) {
         let process = ProcessPointer(object: object)
         teardown(object)
-        let (cpu, queue) = (process.pointee.deadCpu, process.pointee.deadQueue)  // every thread has exited
-        process.pointee.job.header.lock.withLock {
-            JobPointer(object: process.pointee.job).pointee.deadCpu += cpu
-            JobPointer(object: process.pointee.job).pointee.deadQueue += queue
-        }
-        removeChild(object, from: process.pointee.job)
+        // Left its job at teardown; this is for one that never got that far.
+        if leave(object, from: process.pointee.job) { finish(job: process.pointee.job) }
         process.pointee.job.release()
         process.pointee.account?.release()
         process.pointee.aspaceRecord.release()
@@ -463,6 +506,10 @@ enum Processes {
         }
         aspace = nil
         object.updateSignals(clear: 0, set: Signals.taskTerminated)
+        // Dead, it leaves its job (Zircon removes it at the transition, not
+        // at the last handle): NO_PROCESSES, and a killed job's TERMINATED.
+        let job = process.pointee.job
+        if leave(object, from: job) { finish(job: job) }
     }
 
     // MARK: Threads
@@ -847,7 +894,7 @@ enum Processes {
             child.release()
         }
         for i in 0..<channels.count { Exceptions.releaseChannel(channels[i]) }
-        object.updateSignals(clear: 0, set: Signals.taskTerminated)
+        finish(job: object)  // TERMINATED once its last child is gone, not before
     }
 
     /// A user thread's fault or bad exception, until K7d's exception

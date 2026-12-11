@@ -85,10 +85,14 @@ struct ObjectHeader: ~Copyable {
     /// Clears then sets signal bits and runs the observers the new state
     /// satisfies. Lock order: object -> scheduler -> port packets.
     func updateSignals(clear: UInt32, set: UInt32) {
-        header.lock.withLock {
-            header.signals = (header.signals & ~clear) | set
-            Observers.notify(self)
-        }
+        header.lock.withLock { updateSignalsLocked(clear: clear, set: set) }
+    }
+
+    /// `updateSignals` with the object lock held.
+    func updateSignalsLocked(clear: UInt32, set: UInt32) {
+        let before = header.signals
+        header.signals = (before & ~clear) | set
+        Observers.notify(self, rose: set & ~before)
     }
 
     var signals: UInt32 { header.lock.withLock { header.signals } }

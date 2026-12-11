@@ -88,7 +88,10 @@ enum ContiguousPool {
 enum VmoCache {
     nonisolated(unsafe) private(set) static var line: UInt64 = 0
 
-    static func initialize(_ acpi: AcpiTables?) {
+    /// The cache line size, early: the ITS cleans its tables and command
+    /// queue (`Its.swift`) while the interrupt controllers come up, and a
+    /// clean with line 0 does nothing for a non-coherent ITS.
+    static func detect(_ acpi: AcpiTables?) {
         #if arch(riscv64)
         if let acpi, RiscvIsa.everyHartHas("zicbom", acpi) {
             line = RiscvIsa.cacheBlockSize(acpi) ?? 64
@@ -96,6 +99,10 @@ enum VmoCache {
         #else
         line = arch_cache_line()
         #endif
+    }
+
+    static func initialize(_ acpi: AcpiTables?) {
+        if line == 0 { detect(acpi) }
         // User cache maintenance (the vDSO's cache_flush) on every CPU.
         arch_user_cache_enable(line)
         _ = Ipi.callOthers({ zicbom in arch_user_cache_enable(zicbom) }, line)

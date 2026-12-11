@@ -108,6 +108,10 @@ extension Syscalls {
             }
         }
         guard remaining == 0 else { throw .invalidArgs }
+        // A pin for no access at all: the IOMMU layer's INVALID_ARGS (Zircon's stub does the same).
+        guard options & UInt32(CROI_BTI_PERM_READ | CROI_BTI_PERM_WRITE | CROI_BTI_PERM_EXECUTE) != 0 else {
+            throw .invalidArgs
+        }
         _ = compress  // the stub's minimum contiguity is a page: COMPRESS reports pages
         let expected = contiguous ? 1 : size / page
         guard size > 0, count == expected else { throw .invalidArgs }

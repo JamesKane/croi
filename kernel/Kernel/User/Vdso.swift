@@ -102,7 +102,7 @@ enum Vdso {
         codeSize = UInt64(header.code_size)
         do throws(VmError) {
             let vmo = try Vmo(anonymous: codeSize)
-            vmo.writeBytes(at: 0, from: croi_vdso_address(), count: croi_vdso_size())
+            vmo.writeCode(at: 0, from: croi_vdso_address(), count: croi_vdso_size())
             code = vmo.keep().address
             let shared = [Clock.timePage, SharedPages.topologyPage, SharedPages.powerPage] as InlineArray<3, UInt64>
             for i in 0..<3 { pages[i] = try Vmo(sharedKernelPage: shared[i]).keep().address }

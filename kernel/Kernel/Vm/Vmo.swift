@@ -315,8 +315,8 @@ enum DiscardState: UInt8 {
         case .anonymous:
             // A pager VMO's missing page comes from its pager, and a child
             // reading through to one waits for it too (Pagers.ensure first).
-            if pointee.readsFromPager, let parent = pointee.parent, lookup(at: offset) == nil,
-               parent.pagerGap(at: parentPosition(offset)) != nil {
+            if pointee.readsFromPager, offset < pointee.parentLimit, let parent = pointee.parent,
+               lookup(at: offset) == nil, parent.pagerGap(at: parentPosition(offset)) != nil {
                 return nil
             }
             return pointee.lock.withLock { () -> UInt64? in
@@ -719,6 +719,10 @@ struct Vmo: ~Copyable {
         if let account { Self.attach(made, account) }  // K15a: its own pages, as it copies them in
         made.pointee.readsFromPager = parent.pointee.pager != nil || parent.pointee.readsFromPager
         made.pointee.clone = true
+        // Zircon's parent limit: never past the parent's end now, so a child
+        // grown later (RESIZABLE) doesn't read through past it.
+        let parentSize = parent.pointee.lock.withLock { parent.pointee.size }
+        made.pointee.parentLimit = parentSize > offset ? min(size, parentSize - offset) : 0
         Self.link(made, parent: parent, at: offset, owner: owner)
         record = made
     }
@@ -1057,6 +1061,9 @@ struct Vmo: ~Copyable {
             if newSize < old {
                 guard !record.pinnedLocked(newSize, old - newSize) else { throw .pinned }
                 record.pointee.size = newSize  // from here faults and copies past it fail
+                // Lowered, never raised (Zircon's parent limit): a regrown
+                // child reads zeros past where it was cut, not its parent's data.
+                record.pointee.parentLimit = min(record.pointee.parentLimit, newSize)
                 // Only what is there (K14i: sparse).
                 var at = Int(newSize / page)
                 while let (index, _) = record.pointee.pages.next(from: at, before: Int(old / page)) {
@@ -1156,6 +1163,13 @@ struct Vmo: ~Copyable {
     /// instruction fetch on every CPU (vmo_op_range's CACHE_SYNC, and
     /// the program loader after copying code). arm64 by line; rv64 also
     /// asks the SBI for a fence.i on every other hart.
+    /// `writeBytes` of code that will be executed: instruction fetch sees it
+    /// on real hardware (a stale instruction cache would run what was there).
+    func writeCode(at offset: UInt64, from source: UInt64, count: UInt64) {
+        writeBytes(at: offset, from: source, count: count)
+        try? syncInstructions(offset: offset, size: count)
+    }
+
     func syncInstructions(offset: UInt64, size: UInt64) throws(VmError) {
         guard size > 0, offset <= self.size, size <= self.size - offset else { throw .invalidArgument }
         guard record.inPhysmap else { return }
@@ -1186,11 +1200,18 @@ struct Vmo: ~Copyable {
             let tail = max(head, end & ~(page - 1))
             zeroOwn(offset, head)
             if head < tail {
-                if record.pointee.lock.withLock({ !record.pinnedLocked(head, tail - head) }) {
-                    try decommit(offset: head, size: tail - head)
-                } else {
-                    zeroOwn(head, tail)
+                // A pin made between the look and the decommit zeroes in place
+                // too (the decommit refuses it, atomically), not a failed ZERO.
+                var inPlace = record.pointee.lock.withLock { record.pinnedLocked(head, tail - head) }
+                if !inPlace {
+                    do throws(VmError) {
+                        try decommit(offset: head, size: tail - head)
+                    } catch {
+                        guard error == .pinned else { throw error }
+                        inPlace = true
+                    }
                 }
+                if inPlace { zeroOwn(head, tail) }
             }
             zeroOwn(tail, end)
             return
@@ -1258,9 +1279,14 @@ struct Vmo: ~Copyable {
             guard !record.pointee.sharedReadOnly else { throw .denied(0) }  // the kernel writes it cached
             guard record.pointee.mappers.count == 0 else { throw .alreadyMapped(0) }
             guard record.pointee.pins.count == 0 else { throw .pinned }
+            // Checked and changed in one hold: a mapping or pin made after it
+            // (they look under this lock) takes the new type, and a page
+            // committed after it is cleaned by `commit`. Committed pages are
+            // cleaned and invalidated below, so no line of the old type
+            // outlives the change.
+            record.pointee.cache = policy
         }
         if size > 0 { try cacheOp(offset: 0, size: size, CROI_CACHE_CLEAN_INVALIDATE) }
-        record.pointee.lock.withLock { record.pointee.cache = policy }
     }
 
     /// Pins [offset, offset+size) (page aligned) for DMA: commits its pages

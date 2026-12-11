@@ -48,6 +48,8 @@ enum Sampler {
         guard unsafe percpu.pointee.samplerArmed != 0 else { return }
         unsafe Timers.cancel(percpu.pointee.samplerTimer)
         unsafe percpu.pointee.samplerArmed = 0
+        let now = Clock.now()
+        unsafe percpu.pointee.samplerCarry = unsafe percpu.pointee.samplerDue > now ? percpu.pointee.samplerDue - now : 0
     }
 
     private static let armHere: Ipi.Function = { _ in
@@ -60,9 +62,16 @@ enum Sampler {
         let current = generation.load(ordering: .acquiring)
         let interval = period.load(ordering: .relaxed)
         guard interval != 0, unsafe percpu.pointee.samplerArmed != current else { return }
-        if let id = Timers.arm(deadline: Clock.now() + interval, slack: interval / 8, tick, current) {
+        // What was left of the period when this CPU went idle is carried over,
+        // with no slack (a burst shorter than the slack would cancel it).
+        let carry = unsafe min(percpu.pointee.samplerCarry, interval)
+        unsafe percpu.pointee.samplerCarry = 0
+        let now = Clock.now()
+        let due = carry != 0 ? now + carry : now + interval
+        if let id = Timers.arm(deadline: due, slack: carry != 0 ? 0 : interval / 8, tick, current) {
             unsafe percpu.pointee.samplerArmed = current
             unsafe percpu.pointee.samplerTimer = id
+            unsafe percpu.pointee.samplerDue = due
         } else {
             armFailures.add(1, ordering: .relaxed)
         }

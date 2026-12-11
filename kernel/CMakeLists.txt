@@ -125,6 +125,7 @@ add_library(kernel-swift OBJECT
   Kernel/Vm/AspaceSelfTest.swift
   Kernel/Vm/AspaceReviewSelfTest.swift
   Kernel/Vm/AspaceMutexSelfTest.swift
+  Kernel/Sched/ProfileReapplySelfTest.swift
   Kernel/Vm/VmoSelfTest.swift
   Kernel/Vm/RegionSelfTest.swift
   Kernel/Vm/ShootdownSelfTest.swift

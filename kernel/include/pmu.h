@@ -58,6 +58,8 @@ void arch_pmu_event_type(uint32_t n, uint64_t type);
 // Reads counter CSR `csr` (0xC00-0xC1F: cycle, time, instret, hpmcounterN);
 // 0 for anything else.
 uint64_t arch_rv_counter_read(uint32_t csr);
+// Sstc's stimecmp, for a machine whose SBI has no TIME extension.
+void arch_rv_stimecmp(uint64_t);
 // SBI call with five arguments: returns the error; *value gets a1.
 long arch_sbi_call5(uint64_t eid, uint64_t fid, uint64_t arg0, uint64_t arg1, uint64_t arg2, uint64_t arg3,
                     uint64_t arg4, uint64_t *_Nonnull value);

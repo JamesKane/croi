@@ -654,6 +654,20 @@ enum Policy {
         Processes.kill(process: process, code: code)
     }
 
+    /// The conditions some call checks (`check`).
+    private static func enforced(_ condition: UInt32) -> Bool {
+        switch condition {
+        case UInt32(CROI_POL_BAD_HANDLE), UInt32(CROI_POL_WRONG_OBJECT), UInt32(CROI_POL_NEW_ANY),
+             UInt32(CROI_POL_NEW_VMO), UInt32(CROI_POL_NEW_CHANNEL), UInt32(CROI_POL_NEW_EVENT),
+             UInt32(CROI_POL_NEW_EVENTPAIR), UInt32(CROI_POL_NEW_PORT), UInt32(CROI_POL_NEW_SOCKET),
+             UInt32(CROI_POL_NEW_FIFO), UInt32(CROI_POL_NEW_TIMER), UInt32(CROI_POL_NEW_PROCESS),
+             UInt32(CROI_POL_NEW_PAGER):
+            return true
+        default:
+            return false
+        }
+    }
+
     /// job_set_policy: only while the job has no children. RELATIVE skips
     /// conditions the job already restricts; ABSOLUTE refuses a different
     /// action for one. NEW_ANY sets every NEW_* condition.
@@ -663,6 +677,8 @@ enum Policy {
         for i in 0..<count {
             guard entries[i].condition < UInt32(CROI_POL_CONDITIONS),
                   entries[i].policy <= UInt32(CROI_POL_ACTION_KILL) else { throw .invalidArgs }
+            // A policy no call enforces would silently do nothing: refused.
+            guard enforced(entries[i].condition) else { throw .notSupported }
         }
         let jobPointer = JobPointer(object: job)
         try job.header.lock.withLock { () throws(Status) in

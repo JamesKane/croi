@@ -210,8 +210,10 @@ enum Scheduler {
             // timer's stale deadline would be one.
             Timers.settle()
             let waiting = Clock.now()
+            unsafe percpu.pointee.stats.idleSince = waiting
             if idlePollWindow != 0, poll(me) {
                 unsafe percpu.pointee.stats.idleTime += Clock.now() - waiting
+                unsafe percpu.pointee.stats.idleSince = 0
                 continue
             }
             // A wakeup aimed here after the check above sends an IPI, and a
@@ -222,6 +224,7 @@ enum Scheduler {
             Timers.settle()
             Idle.enter(me)  // K15c: the deepest state the next timer and the wake-latency bound allow
             unsafe percpu.pointee.stats.idleTime += Clock.now() - waiting
+            unsafe percpu.pointee.stats.idleSince = 0
             unsafe percpu.pointee.stats.idleWakeups += 1
         }
     }
@@ -1033,13 +1036,20 @@ enum Scheduler {
     /// Admission control: the CPU the reservation fits on, biggest first
     /// (so deadline work lands on fast cores and stays there), or why none
     /// will take it.
+    /// `replacing`: a thread whose own context this one is to take the place
+    /// of (a profile applied again), which admission doesn't count.
     static func admit(_ params: DeadlineParams, affinity: UInt64, account: AccountPointer?,
-                      reservation: UInt32) throws(AdmissionRefusal) -> SchedContextPointer {
+                      reservation: UInt32, replacing: ThreadPointer? = nil) throws(AdmissionRefusal) -> SchedContextPointer {
         guard params.isValid else { throw .invalidParameters }
         let utilization = params.utilization
         let decision = locked { () -> (cpu: Int, wall: UInt64, refusal: AdmissionRefusal?) in
-            if let account, account.pointee.used + utilization > account.pointee.limit {
-                return (-1, 0, .accountExhausted)
+            let old = replacing?.pointee.profileContext
+            let oldCpu = old?.pointee.cpu ?? -1
+            let oldWall = old?.pointee.wallUtilization ?? 0
+            if let account {
+                var used = account.pointee.used
+                if let old, old.pointee.account == account { used -= old.pointee.profile.params.utilization }
+                if used + utilization > account.pointee.limit { return (-1, 0, .accountExhausted) }
             }
             var best = -1, bestWall: UInt64 = 0
             var closest = -1, closestLoad = UInt64.max
@@ -1047,14 +1057,15 @@ enum Scheduler {
                 guard cpus[cpu].ready, affinity & (1 << UInt64(cpu)) != 0,
                       cpus[cpu].reservation == reservation else { continue }
                 let wall = utilization * SchedScale.capacityOne / cpus[cpu].capacity
-                let load = cpus[cpu].admitted + wall
+                let load = cpus[cpu].admitted - (cpu == oldCpu ? oldWall : 0) + wall
                 if load < closestLoad {
                     closest = cpu
                     closestLoad = load
                 }
                 guard load <= admissionBound else { continue }
                 if best < 0 || cpus[cpu].capacity > cpus[best].capacity
-                    || (cpus[cpu].capacity == cpus[best].capacity && cpus[cpu].admitted < cpus[best].admitted) {
+                    || (cpus[cpu].capacity == cpus[best].capacity
+                        && cpus[cpu].admitted - (cpu == oldCpu ? oldWall : 0) < cpus[best].admitted - (best == oldCpu ? oldWall : 0)) {
                     best = cpu
                     bestWall = wall
                 }
@@ -1117,11 +1128,22 @@ enum Scheduler {
     /// Applies a profile object's settings to `thread` (K8c): a CPU mask,
     /// then either a fair weight (leaving any context) or a deadline context
     /// it will own. A context it owned before is destroyed.
+    ///
+    /// False, with nothing changed, for a mask alone that leaves out the CPU
+    /// the thread's own deadline was admitted on (it would do nothing until
+    /// the deadline went; a context a handoff lent doesn't count).
+    @discardableResult
     static func applyProfile(_ thread: ThreadPointer, weight: UInt64?, context: consuming SchedContext?,
-                             affinity: UInt64?) {
+                             affinity: UInt64?) -> Bool {
         let owned = context?.leak()
+        var applied = true
         let old = locked { () -> SchedContextPointer? in
             guard thread.pointee.state != .dead else { return owned }  // exited while pinned: nothing to apply
+            if weight == nil, owned == nil, let affinity, let own = thread.pointee.profileContext,
+               own.pointee.cpu >= 0, affinity & (1 << UInt64(own.pointee.cpu)) == 0 {
+                applied = false
+                return nil
+            }
             if let affinity, affinity & allCpus != 0 { thread.pointee.affinity = affinity & allCpus }
             if weight != nil || owned != nil {
                 giveBackForChange(thread)
@@ -1137,6 +1159,7 @@ enum Scheduler {
             return old
         }
         if let old { _ = SchedContext(owning: old) }  // unbound now: destroyed
+        return applied
     }
 
     /// Its own profile is about to change: a borrowed context goes back

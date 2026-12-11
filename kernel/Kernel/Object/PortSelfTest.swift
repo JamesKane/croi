@@ -63,6 +63,20 @@ enum PortSelfTest {
                 panic("port self-test: a one-shot wait fired twice")
             }
 
+            // An edge wait on a bit that is already set doesn't fire when an
+            // unrelated bit rises (B075), and port_cancel of nothing is NOT_FOUND (B074).
+            try ObjectSignal.signal(signal, clear: 0, set: Signals.signaled)
+            try Observers.waitAsync(table, event, port: port, key: 12, signals: Signals.signaled, options: Observers.edge)
+            try ObjectSignal.signal(signal, clear: 0, set: 1 << 25)
+            guard status({ () throws(Status) in _ = try Ports.wait(table, port, deadline: Clock.now() + 2 * ms) }) == .timedOut else {
+                panic("port self-test: an edge wait fired without a rise")
+            }
+            try Ports.cancel(table, port: port, source: event, key: 12)
+            guard status({ () throws(Status) in try Ports.cancel(table, port: port, source: event, key: 12) }) == .notFound else {
+                panic("port self-test: port_cancel of nothing")
+            }
+            try ObjectSignal.signal(signal, clear: Signals.signaled | 1 << 25, set: 0)
+
             // port_cancel drops a pending wait and a queued packet; closing
             // the handle drops its waits.
             try ObjectSignal.signal(signal, clear: Signals.signaled, set: 0)

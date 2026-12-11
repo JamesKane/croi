@@ -73,7 +73,8 @@ enum Pmu {
         arch_pmu_sysreg_write(UInt32(CROI_PMU_PMINTENCLR), ~0)
         arch_pmu_sysreg_write(UInt32(CROI_PMU_PMOVSCLR), ~0)
         arch_pmu_sysreg_write(UInt32(CROI_PMU_PMUSERENR), 0)
-        arch_pmu_sysreg_write(UInt32(CROI_PMU_PMCR), arch_pmu_sysreg_read(UInt32(CROI_PMU_PMCR)) | 1)  // E
+        arch_pmu_sysreg_write(UInt32(CROI_PMU_PMCR), (arch_pmu_sysreg_read(UInt32(CROI_PMU_PMCR)) | 1) & ~(1 << 7))  // E on, LP off:
+        // firmware may leave 64-bit event counters, whose 32-bit reloads would never overflow
         if intid != 0 { GicV3.enablePrivate(intid) }
         #elseif arch(riscv64)
         if canSample { arch_rv_lcofi_enable() }

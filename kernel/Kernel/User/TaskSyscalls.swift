@@ -27,11 +27,16 @@ extension Syscalls {
             try addPair(table, created.process, created.vmar, ProcessObject.defaultRights, VmarObject.defaultRights,
                         a[4], a[5])
         case 62:  // process_start(process, thread, entry, stack, arg1 handle, arg2)
+            // Zircon removes the argument handle first: a call that fails on
+            // any check below has consumed it (closed, not leaked to the caller).
+            do throws(Status) {
+                try checkStart(table, handle, UInt32(truncatingIfNeeded: a[1]))
+            } catch {
+                if a[4] != 0 { try? table.close(UInt32(truncatingIfNeeded: a[4])) }
+                throw error
+            }
             let process = try table.get(handle, type: .process, rights: .write)
             let thread = try table.get(UInt32(truncatingIfNeeded: a[1]), type: .thread, rights: .write)
-            guard ThreadObjectPointer(object: thread.object).pointee.process == process.object else {
-                throw .accessDenied
-            }
             let transferred = try transfer(UInt32(truncatingIfNeeded: a[4]), from: table, into: process.object)
             do throws(Status) {
                 try Processes.start(thread: thread.object, pc: a[2], sp: a[3], arg0: UInt64(transferred), arg1: a[5],
@@ -82,6 +87,8 @@ extension Syscalls {
         case 76:  // vmar_op_range(vmar, op, addr, len, buffer, buffer_size), K13e
             try vmarOpRange(table, a)
         case 73:  // vmar_protect(vmar | options << 32, addr, len)
+            let permissions = UInt32(CROI_VM_PERM_READ | CROI_VM_PERM_WRITE | CROI_VM_PERM_EXECUTE | CROI_VM_PERM_GUARDED)
+            guard UInt32(truncatingIfNeeded: a[0] >> 32) & ~permissions == 0 else { throw .invalidArgs }
             let rights = try vmRights(UInt32(truncatingIfNeeded: a[0] >> 32))
             let vmar = try table.get(handle, type: .vmar, rights: handleRights(rights))
             let v = VmarPointer(object: vmar.object).info
@@ -257,6 +264,15 @@ extension Syscalls {
         }
         try table.close(value)
         return added
+    }
+
+    private static func checkStart(_ table: borrowing HandleTable, _ process: UInt32,
+                                   _ thread: UInt32) throws(Status) {
+        let process = try table.get(process, type: .process, rights: .write)
+        let thread = try table.get(thread, type: .thread, rights: .write)
+        guard ThreadObjectPointer(object: thread.object).pointee.process == process.object else {
+            throw .accessDenied
+        }
     }
 
     /// Names are read (not kept yet: get_property comes later).
@@ -437,7 +453,8 @@ extension Syscalls {
     static func unmapAndClose(_ a: InlineArray<6, UInt64>, _ table: borrowing HandleTable) throws(Status) -> Int64 {
         try vmarUnmap(table, a)
         do throws(Status) {
-            try table.close(UInt32(truncatingIfNeeded: a[3]))
+            // Closing handle 0 succeeds, as it does in Zircon.
+            if a[3] != 0 { try table.close(UInt32(truncatingIfNeeded: a[3])) }
         } catch {
             return 1
         }

@@ -493,6 +493,15 @@ arch_sbi_call5:
     ret
 .size arch_sbi_call5, . - arch_sbi_call5
 
+// void arch_rv_stimecmp(uint64_t): Sstc's timer compare (CSR 0x14D), for a
+// machine whose SBI has no TIME extension.
+.globl arch_rv_stimecmp
+.type arch_rv_stimecmp, %function
+arch_rv_stimecmp:
+    csrw    0x14D, a0
+    ret
+.size arch_rv_stimecmp, . - arch_rv_stimecmp
+
 // uint64_t arch_rv_scountovf(void)
 .globl arch_rv_scountovf
 .type arch_rv_scountovf, %function

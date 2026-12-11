@@ -167,7 +167,9 @@ enum Power {
     private static func halt(_ action: Action, started: UInt64) -> Never {
         let draining = Clock.now()
         let written = DebugLog.progress.written
-        let patience = Clock.now() + 100_000_000
+        // Up to 10 s: it ends as soon as the log is out, so only a slow serial
+        // port (115200 baud is ~11 KB/s) uses it, and 100 ms lost its last lines.
+        let patience = Clock.now() + 10_000_000_000
         while DebugLog.progress.printed < written && Clock.now() < patience {
             Scheduler.sleep(until: min(Clock.now() + 1_000_000, patience))
         }

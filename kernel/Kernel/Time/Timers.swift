@@ -106,6 +106,11 @@ enum Timers {
     nonisolated(unsafe) private(set) static var alwaysRunning = false
     #elseif arch(arm64)
     nonisolated(unsafe) private(set) static var intid: UInt64 = 27
+    #elseif arch(riscv64)
+    /// The SBI has no TIME extension but every hart has Sstc: the timer is
+    /// stimecmp (firmware that doesn't set mtimecmp for S-mode would
+    /// otherwise leave no timer ever firing, and a hang).
+    nonisolated(unsafe) private(set) static var useSstc = false
     #endif
 
     /// Global setup (boot CPU, after Clock).
@@ -114,6 +119,10 @@ enum Timers {
         deadlineMode = cpuid(1)[2] & (1 << 24) != 0  // ECX: TSC-deadline
         leadEnabled = cpuid(1)[2] & (1 << 31) != 0 && !BootOptions.has("croi.timer_lead=off")  // a hypervisor
         alwaysRunning = cpuid(6)[0] & (1 << 2) != 0  // EAX: ARAT
+        #elseif arch(riscv64)
+        var present: UInt64 = 0
+        let probed = unsafe arch_sbi_call5(0x10, 3, 0x5449_4D45, 0, 0, 0, 0, &present) == 0 && present != 0
+        useSstc = !probed && RiscvIsa.everyHartHas("sstc", acpi)
         #elseif arch(arm64)
         if let gtdt = acpi.table("GTDT") {
             let gsiv = acpi.withTable(gtdt) { (table: RawSpan) -> UInt32 in
@@ -543,7 +552,7 @@ enum Timers {
         #elseif arch(arm64)
         arch_timer_arm(counter)
         #elseif arch(riscv64)
-        _ = arch_sbi_call(0x5449_4D45, 0, counter, 0, 0)  // TIME: set_timer
+        if useSstc { arch_rv_stimecmp(counter) } else { _ = arch_sbi_call(0x5449_4D45, 0, counter, 0, 0) }  // TIME: set_timer
         #endif
     }
 
@@ -557,7 +566,7 @@ enum Timers {
         #elseif arch(arm64)
         arch_timer_disarm()
         #elseif arch(riscv64)
-        _ = arch_sbi_call(0x5449_4D45, 0, .max, 0, 0)
+        if useSstc { arch_rv_stimecmp(.max) } else { _ = arch_sbi_call(0x5449_4D45, 0, .max, 0, 0) }
         #endif
     }
 }

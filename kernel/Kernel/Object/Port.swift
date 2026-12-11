@@ -319,6 +319,7 @@ enum Ports {
         let portRef = try table.get(portHandle, type: .port, rights: .write)
         let source = try table.get(handle, rights: .wait)
         let port = PortPointer(object: portRef.object)
+        var cancelled = false
         source.object.header.lock.withLock {
             var previous: ObserverPointer? = nil
             var cursor = source.object.header.observers
@@ -331,6 +332,7 @@ enum Ports {
                     QueuedPacketPointer(address: packet).free()
                     port.object.release()  // the observer's reference
                     unsafe heap.free(UnsafeMutableRawPointer(bitPattern: UInt(observer.address))!)
+                    cancelled = true
                 } else {
                     previous = observer
                 }
@@ -350,12 +352,15 @@ enum Ports {
                     if port.pointee.tail == record.address { port.pointee.tail = previous }
                     port.pointee.queued -= 1
                     removed.append(record)
+                    cancelled = true
                 } else {
                     previous = record.address
                 }
             }
         }
         while let record = removed.popLast() { release(record) }
+        // Zircon: nothing to cancel is NOT_FOUND (as port_cancel_key's).
+        guard cancelled else { throw .notFound }
     }
 
     /// An async wait on `object` to `port` was added / went. Object lock held.

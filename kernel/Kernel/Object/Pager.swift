@@ -689,7 +689,8 @@ enum Pagers {
             for i in 0..<pages.count {
                 // A zero interval's page stays zeros (K14k): not the pager's now.
                 let at = UInt64(first + i) * page
-                if vmo.pointee.pages.lookup(first + i) == 0, vmo.pointee.zeros.isEmpty || vmo.zeroStateLocked(at) == nil,
+                // Past the end now (a shrink raced the checks): not inserted, freed below.
+                if at < vmo.pointee.size, vmo.pointee.pages.lookup(first + i) == 0, vmo.pointee.zeros.isEmpty || vmo.zeroStateLocked(at) == nil,
                    vmo.pointee.pages.set(first + i, pages[i]) {
                     vmo.pointee.committedPages += 1
                     pages[i] = 0

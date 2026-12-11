@@ -243,6 +243,7 @@ enum Syscalls {
             }
         } catch {
             if error == .badHandle { try? Policy.check(UInt32(CROI_POL_BAD_HANDLE)) }  // the result stays BAD_HANDLE
+            if error == .wrongType { try? Policy.check(UInt32(CROI_POL_WRONG_OBJECT)) }
             return Int64(error.rawValue)
         }
         // vmar_unmap_handle_close_thread_exit, unmapped and closed (1: the
@@ -378,7 +379,12 @@ enum Syscalls {
             try put(mapped, a[4])
         case 50:  // trace_configure
             switch a[1] {
-            case 0: try TraceControl.start(table, handle, categories: UInt32(truncatingIfNeeded: a[2]),
+            case 0:
+                // Neither is cut to 32 bits, and a category that doesn't exist is refused.
+                let known = UInt64(CROI_TRACE_SCHED | CROI_TRACE_IRQ | CROI_TRACE_VM | CROI_TRACE_IPC | CROI_TRACE_FUTEX
+                                   | CROI_TRACE_SYSCALL | CROI_TRACE_SAMPLE | CROI_TRACE_MARK)
+                guard a[2] & ~known == 0, a[4] <= UInt64(UInt32.max) else { throw .invalidArgs }
+                try TraceControl.start(table, handle, categories: UInt32(truncatingIfNeeded: a[2]),
                                            pages: Int(clamping: a[3]),  // review fix: Int(a[3]) trapped past 2^63
                                            mode: UInt32(truncatingIfNeeded: a[4]), sampleHz: a[5])
             case 1: try TraceControl.stop(table, handle)
@@ -466,6 +472,7 @@ enum Syscalls {
                                     sampling: Pmu.canSample ? 1 : 0), a[2])
         case 1:
             try Resources.check(table, handle, system: UInt64(CROI_RSRC_SYSTEM_TRACING_BASE))
+            guard a[2] <= UInt64(UInt32.max) else { throw .invalidArgs }
             try Pmu.startSampling(event: UInt32(truncatingIfNeeded: a[2]), period: a[3])
         case 2:
             try Resources.check(table, handle, system: UInt64(CROI_RSRC_SYSTEM_TRACING_BASE))

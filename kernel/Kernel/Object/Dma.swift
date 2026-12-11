@@ -36,6 +36,8 @@ struct BtiObject: ~Copyable {
     var properties = croi_bti_properties_t(address_bits: 64, memory_type: UInt32(CROI_BTI_MEMORY_COHERENT),
                                            window_base: 0, window_size: 0)
     var livePins: UInt64 = 0
+    /// bti_pin calls in progress (they read the properties once, at the start).
+    var pinning: UInt64 = 0
     /// Quarantined PMTs (PmtObject.next links them), each holding a
     /// reference the list owns.
     var quarantine: UInt64 = 0
@@ -252,7 +254,9 @@ enum Dma {
                 throw .accessDenied  // a widening
             }
             if wanted.memory_type != current.memory_type {
-                guard bti.pointee.livePins == 0, bti.pointee.quarantined == 0 else { throw .badState }
+                guard bti.pointee.livePins == 0, bti.pointee.pinning == 0, bti.pointee.quarantined == 0 else {
+                    throw .badState
+                }
             }
             bti.pointee.properties = wanted
         }
@@ -291,21 +295,35 @@ enum Dma {
                     writable: Bool) throws(Status) -> ObjectPointer {
         let bti = BtiPointer(object: object)
         guard size > 0 else { throw .invalidArgs }
+        // The properties once, and the memory type held still until this pin
+        // is counted (bti_set_properties refuses to change it meanwhile).
+        let props = object.header.lock.withLock { () -> croi_bti_properties_t in
+            bti.pointee.pinning += 1
+            return bti.pointee.properties
+        }
+        defer { object.header.lock.withLock { bti.pointee.pinning -= 1 } }
         // Before paging in (review fix: ensureRange's loop trapped on a
         // range wrapping past 2^64).
         guard !offset.addingReportingOverflow(size).overflow, offset + size <= vmo.pointee.size else {
             throw .outOfRange
         }
-        try Pagers.ensureRange(vmo, offset, size)
-        do throws(VmError) {
-            try Vmo.withBorrowed(vmo) { (v: borrowing Vmo) throws(VmError) in try v.pin(offset: offset, size: size) }
-        } catch {
-            throw error.status
+        // A pager VMO's page can go again between the paging in and the pin
+        // (eviction): ask again a few times before calling it no memory.
+        var attempts = 0
+        while true {
+            try Pagers.ensureRange(vmo, offset, size)
+            do throws(VmError) {
+                try Vmo.withBorrowed(vmo) { (v: borrowing Vmo) throws(VmError) in try v.pin(offset: offset, size: size) }
+                break
+            } catch {
+                attempts += 1
+                guard error == .outOfMemory, vmo.pointee.pager != nil, attempts < 8 else { throw error.status }
+            }
         }
         func unpinVmo() {
             try? Vmo.withBorrowed(vmo) { (v: borrowing Vmo) throws(VmError) in v.unpin(offset: offset, size: size) }
         }
-        let (base, end) = window(properties(object))
+        let (base, end) = window(props)
         var iova: UInt64 = 0
         #if arch(x86_64) || arch(arm64) || arch(riscv64)
         if bti.pointee.domain != 0 {
@@ -322,7 +340,7 @@ enum Dma {
                 do throws(Status) {
                     guard let phys = vmo.lookup(at: offset + at) else { throw .badState }
                     try IoDomains.map(domain, iova: iova + at, phys: phys, write: writable,
-                                      cached: properties(object).memory_type != UInt32(CROI_BTI_MEMORY_NONCOHERENT))
+                                      cached: props.memory_type != UInt32(CROI_BTI_MEMORY_NONCOHERENT))
                 } catch {
                     IoDomains.unmap(domain, iova: iova, size: at)
                     IoDomains.release(domain, iova: iova)

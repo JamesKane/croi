@@ -103,7 +103,11 @@ enum Observers {
 
     /// Runs every observer `object`'s current signals satisfy; port
     /// observers fire once and go. Object lock held.
-    static func notify(_ object: ObjectPointer) {
+    /// `rose`: the signals this change raised (all, when a caller doesn't
+    /// say): an edge-triggered wait needs one of its bits among them, as
+    /// Zircon's ZX_WAIT_ASYNC_EDGE fires on a transition, not on a level
+    /// that was already there.
+    static func notify(_ object: ObjectPointer, rose: UInt32 = ~0) {
         let signals = object.header.signals
         let type = object.header.type
         let value = type == .counter || type == .timeline ? Counters.valueLocked(object) : 0
@@ -111,8 +115,12 @@ enum Observers {
         var cursor = object.header.observers
         while let observer = cursor {
             cursor = observer.pointee.next
-            let satisfied = observer.pointee.byValue ? value >= observer.pointee.atValue
+            var satisfied = observer.pointee.byValue ? value >= observer.pointee.atValue
                                                      : observer.pointee.trigger & signals != 0
+            if satisfied, !observer.pointee.byValue, case .port(_, _, _, let options) = observer.pointee.kind,
+               options & edge != 0, observer.pointee.trigger & rose == 0 {
+                satisfied = false
+            }
             guard satisfied else {
                 previous = observer
                 continue

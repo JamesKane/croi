@@ -38,6 +38,12 @@ struct PerCpu: ~Copyable {
     var noPageIn = false
     /// Generation of this CPU's live sampling timer, or 0 (Sampler).
     var samplerArmed: UInt64 = 0
+    /// When the armed sampling timer is due, and what was left of a period
+    /// when the CPU went idle: the next thread's sample is due then, not a
+    /// whole period later (a thread running in bursts shorter than the
+    /// period would otherwise never be sampled).
+    var samplerDue: UInt64 = 0
+    var samplerCarry: UInt64 = 0
     var samplerTimer: UInt32 = 0
     /// rv64: the SBI counter this CPU samples with, or ~0 (Pmu).
     var pmuSamplingCounter: UInt64 = ~0
@@ -69,6 +75,9 @@ struct CpuStats {
     /// Time spent waiting in the idle loop (polling or halted), and how
     /// many times a halt ended: on an idle machine, its wakeups.
     var idleTime: UInt64 = 0
+    /// When the idle wait now in progress began (0: none), so a reader
+    /// counts it: a CPU asleep through a whole sampling interval is idle.
+    var idleSince: UInt64 = 0
     var idleWakeups: UInt64 = 0
     var rescheduleIpis: UInt64 = 0
     var genericIpis: UInt64 = 0
@@ -85,7 +94,7 @@ enum CpuStatistics {
         var info = croi_info_cpu_stats_t()
         info.cpu_number = UInt32(cpu)
         info.flags = Ipi.isReady(cpu) ? CROI_INFO_CPU_STATS_FLAG_ONLINE : 0
-        info.idle_time = Int64(bitPattern: stats.idleTime)
+        info.idle_time = unsafe Int64(bitPattern: idleTime(record))
         info.context_switches = Scheduler.switchCount(cpu)
         info.yields = stats.yields
         let timerInterrupts = Timers.inspect(cpu: cpu, id: 0).interrupts
@@ -97,6 +106,20 @@ enum CpuStatistics {
         info.reschedule_ipis = stats.rescheduleIpis
         info.generic_ipis = stats.genericIpis
         return info
+    }
+
+    /// Time spent idle, with the wait in progress. The total is written
+    /// before the start is cleared, so a total that changed while reading
+    /// means the wait ended: read again.
+    private static func idleTime(_ record: UnsafePointer<PerCpu>) -> UInt64 {
+        while true {
+            let total = unsafe record.pointee.stats.idleTime
+            let since = unsafe record.pointee.stats.idleSince
+            let now = Clock.now()
+            if unsafe record.pointee.stats.idleTime == total {
+                return since != 0 && now > since ? total &+ (now &- since) : total
+            }
+        }
     }
 
     /// The syscall: as many records as fit, returning how many.
@@ -118,7 +141,11 @@ enum Smp {
 
     /// Physmap/heap addresses of every PerCpu, indexed by CPU number.
     nonisolated(unsafe) private(set) static var records = InlineArray<64, UInt64>(repeating: 0)
-    nonisolated(unsafe) private(set) static var count = 0
+    /// CPUs with a record. Stored with release after the record is, read
+    /// with acquire: a running secondary (weakly ordered on arm64 and rv64)
+    /// that sees the new count sees the slot, not a nil record.
+    private static let recorded = Atomic<Int>(0)
+    static var count: Int { recorded.load(ordering: .acquiring) }
 
     /// Installs CPU 0's record. `stack` is the stack it now runs on.
     static func initializeBootCpu(hardwareId: UInt64, acpiUid: UInt32, stack: StackRange) {
@@ -210,8 +237,9 @@ enum Smp {
         unsafe record.initialize(to: PerCpu(number: UInt32(count), hardwareId: hardwareId, acpiUid: acpiUid,
                                             stack: stack, timerQueue: UInt64(UInt(bitPattern: queueRaw))))
         let address = UInt64(UInt(bitPattern: raw))
-        records[count] = address
-        count += 1
+        let number = count
+        records[number] = address
+        recorded.store(number + 1, ordering: .releasing)
         return address
     }
 }

@@ -484,10 +484,8 @@ struct UserAspace: ~Copyable {
                 covered += min(m.base + m.size, base + size) - max(m.base, base)
             }
             guard covered == size else { throw .notFound(base) }
-            var key: UInt8 = 0
             for i in 0..<record.pointee.mappings.count where record.pointee.mappings[i].overlaps(base, size) {
-                key = record.pointee.mappings[i].key
-                guard Jit.allows(rights, key: key) else { throw .invalidArgument }  // W^X
+                guard Jit.allows(rights, key: record.pointee.mappings[i].key) else { throw .invalidArgument }  // W^X
                 // Never past what the mapping was allowed (the vDSO, shared
                 // pages, a VMO mapped through a read-only handle).
                 guard record.pointee.mappings[i].ceiling.contains(rights.subtracting(.guarded)) else {
@@ -504,7 +502,9 @@ struct UserAspace: ~Copyable {
                 // its clean pages must fault on a write, and dirty ones
                 // are made writable again by that fault).
                 let effective = m.vmo.pointee.pager != nil ? rights.subtracting(.write) : rights
-                try record.pointee.arch.protect(virt: m.base, size: m.size, attributes(effective, m.vmo.pointee.cache, key: key))
+                // Each mapping's own key, not the last one's.
+                try record.pointee.arch.protect(virt: m.base, size: m.size,
+                                                attributes(effective, m.vmo.pointee.cache, key: m.key))
             }
         }
     }

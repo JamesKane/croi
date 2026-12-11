@@ -289,6 +289,7 @@ func kernel_main_continue() -> Never {
     CpuTopologies.recordThisCpuCoreType()
     CpuStacks.installThisCpu()
     if let acpi {
+        VmoCache.detect(acpi)  // before the ITS cleans its tables
         // Interrupt controllers before anyone else starts.
         guard Interrupts.initializeBootCpu(acpi) else { panic("no usable interrupt controller") }
         guard Clock.initialize(acpi) else { panic("no usable clock") }  // interrupts still masked
@@ -337,6 +338,8 @@ func kernel_main_continue() -> Never {
             sErrorSelfTest()
             #endif
         }
+        // After the self-test, which holds the secondaries at its gate.
+        guard waitForSecondaries() else { panic("smp: a CPU never enabled interrupts") }
         console.write("  wdog:   ")
         if BootOptions.has("croi.watchdog=off") {
             console.write("off (croi.watchdog=off)\n")
@@ -397,6 +400,7 @@ private func runSelfTests(_ console: Uart) {
     AspaceSelfTest.run(console)
     AspaceReviewSelfTest.run(console)
     AspaceMutexSelfTest.run(console)
+    ProfileReapplySelfTest.run(console)
     VmoSelfTest.run(console)
     RegionSelfTest.run(console)
     ShootdownSelfTest.run(console)
@@ -814,15 +818,24 @@ private enum IpiProbe {
 /// makes a remapped kernel page visible everywhere: every CPU reads it
 /// (caching the translation), the page is remapped to other memory, and
 /// every CPU must then see the new contents.
-private func ipiSelfTest(expecting others: Int, _ console: Uart) {
-    for i in 1..<Smp.count {  // wait for every secondary to take IPIs
+/// Waits for every started secondary to take IPIs: what runs on them next
+/// (floating point and vector enables, the PMU, protection keys) is an IPI
+/// call, and a slow CPU that missed it would later fault the first user
+/// thread that used the feature. False if one never did.
+private func waitForSecondaries() -> Bool {
+    for i in 1..<Smp.count {
         var ready = false
         for _ in 0..<200_000_000 where !ready {
             ready = Ipi.isReady(i)
             arch_spin_pause()
         }
-        guard ready else { panic("ipi self-test: a CPU never enabled interrupts") }
+        if !ready { return false }
     }
+    return true
+}
+
+private func ipiSelfTest(expecting others: Int, _ console: Uart) {
+    guard waitForSecondaries() else { panic("ipi self-test: a CPU never enabled interrupts") }
     guard Ipi.callOthers(IpiProbe.increment, 0) == others,
           IpiProbe.count.load(ordering: .relaxed) == others
     else { panic("ipi self-test: call did not reach every CPU once") }

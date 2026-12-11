@@ -564,6 +564,15 @@ static int64_t processes(const startup_t *s) {
   CHECK(104, *(volatile uint64_t *)at == 0x1234);
   CHECK(105, sys(CROI_SYS_VMAR_UNMAP, sub, at, 8192, 0, 0) == 0);
   CHECK(106, sys(CROI_SYS_VMAR_DESTROY, sub, 0, 0, 0, 0) == 0);
+  // Option bits that are not permissions are refused, not ignored.
+  CHECK(771, sys(CROI_SYS_VMAR_PROTECT, s->vmar | 1ull << 40, base, 4096, 0, 0) == ERR_INVALID_ARGS);
+  // process_start consumes its argument handle even when it fails.
+  {
+    uint32_t arg = 0;
+    CHECK(772, sys(CROI_SYS_VMO_CREATE, 4096, 0, (uint64_t)&arg, 0, 0) == 0);
+    CHECK(773, sys6(CROI_SYS_PROCESS_START, 0xdeadbeef, 0xdeadbeef, 0, 0, arg, 0) != 0);
+    CHECK(774, sys(CROI_SYS_HANDLE_CLOSE, arg, 0, 0, 0, 0) == ERR_BAD_HANDLE);
+  }
   CHECK(107, sys6(CROI_SYS_VMAR_MAP, rw, 0, vmo, 0, 8192, (uint64_t)&at) == ERR_BAD_STATE ||
                  sys6(CROI_SYS_VMAR_MAP, rw, 0, vmo, 0, 8192, (uint64_t)&at) < 0);
   sys(CROI_SYS_HANDLE_CLOSE, sub, 0, 0, 0, 0);
@@ -1073,6 +1082,29 @@ static int64_t exceptions(const startup_t *s) {
     finished(p);
   }
 
+  // Job signals follow each kind of child; a killed job is TERMINATED only
+  // once its children are gone, and a dead process has left its job
+  // although its handle is still open.
+  {
+    uint32_t outer = 0, inner = 0, t = 0;
+    const uint32_t none = CROI_SIGNAL_JOB_NO_JOBS | CROI_SIGNAL_JOB_NO_PROCESSES;
+    CHECK(775, sys(CROI_SYS_JOB_CREATE, s->job, 0, (uint64_t)&outer, 0, 0) == 0);
+    CHECK(776, (wait_for(outer, none, 0) & none) == none);
+    CHECK(777, sys(CROI_SYS_JOB_CREATE, outer, 0, (uint64_t)&inner, 0, 0) == 0);
+    uint32_t seen = wait_for(outer, none, 0);
+    CHECK(778, !(seen & CROI_SIGNAL_JOB_NO_JOBS) && (seen & CROI_SIGNAL_JOB_NO_PROCESSES));
+    uint32_t p = make_child(s, inner, &t);
+    seen = wait_for(inner, none, 0);
+    CHECK(779, (seen & CROI_SIGNAL_JOB_NO_JOBS) && !(seen & CROI_SIGNAL_JOB_NO_PROCESSES));
+    sys(CROI_SYS_TASK_KILL, outer, 0, 0, 0, 0);
+    CHECK(780, wait_for(p, CROI_SIGNAL_TASK_TERMINATED, 5000000000ull) & CROI_SIGNAL_TASK_TERMINATED);
+    CHECK(781, wait_for(outer, CROI_SIGNAL_TASK_TERMINATED, 5000000000ull) & CROI_SIGNAL_TASK_TERMINATED);
+    CHECK(782, (wait_for(inner, none, 0) & none) == none);  // the dead process's handle is still open
+    sys(CROI_SYS_HANDLE_CLOSE, p, 0, 0, 0, 0);
+    sys(CROI_SYS_HANDLE_CLOSE, inner, 0, 0, 0, 0);
+    sys(CROI_SYS_HANDLE_CLOSE, outer, 0, 0, 0, 0);
+  }
+
   // Order: the process's channel passes it on, the job's takes it.
   // 300 address spaces at once, past what 8-bit IDs can name.
   uint32_t many[300], vmar = 0;
@@ -1137,6 +1169,10 @@ static int64_t exceptions(const startup_t *s) {
   croi_policy_basic_t policy[2] = {{CROI_POL_NEW_CHANNEL, CROI_POL_ACTION_DENY},
                                    {CROI_POL_BAD_HANDLE, CROI_POL_ACTION_KILL}};
   CHECK(198, sys(CROI_SYS_JOB_SET_POLICY, strict, CROI_JOB_POL_ABSOLUTE, 0, (uint64_t)policy, 2) == 0);
+  // A condition no call enforces is refused, not accepted to do nothing.
+  croi_policy_basic_t unenforced = {CROI_POL_VMAR_WX, CROI_POL_ACTION_DENY};
+  CHECK(783, sys(CROI_SYS_JOB_SET_POLICY, strict, CROI_JOB_POL_ABSOLUTE, 0, (uint64_t)&unenforced, 1) ==
+                 ERR_NOT_SUPPORTED);
   croi_policy_basic_t conflict = {CROI_POL_NEW_CHANNEL, CROI_POL_ACTION_KILL};
   CHECK(199, sys(CROI_SYS_JOB_SET_POLICY, strict, CROI_JOB_POL_ABSOLUTE, 0, (uint64_t)&conflict, 1) == ERR_ALREADY_EXISTS &&
                  sys(CROI_SYS_JOB_SET_POLICY, strict, CROI_JOB_POL_RELATIVE, 0, (uint64_t)&conflict, 1) == 0);
@@ -6150,8 +6186,12 @@ static int64_t extensions(const startup_t *s, uint64_t vdso_base) {
     join_checked(workers[i]);
     CHECK(397, loads[i].seen != 0 && !(loads[i].seen & 1 << 3));
   }
-  // A job with children can't change it; its end releases the CPU.
-  CHECK(398, sys(CROI_SYS_JOB_SET_CPU_RESERVATION, job, s->resource, 0, 0, 0) == ERR_BAD_STATE);
+  // A job with children can't change it (a dead process has left it, as
+  // in Zircon: a job child stands in); its end releases the CPU.
+  uint32_t child_job = 0;
+  CHECK(398, sys(CROI_SYS_JOB_CREATE, job, 0, (uint64_t)&child_job, 0, 0) == 0 &&
+                 sys(CROI_SYS_JOB_SET_CPU_RESERVATION, job, s->resource, 0, 0, 0) == ERR_BAD_STATE);
+  sys(CROI_SYS_HANDLE_CLOSE, child_job, 0, 0, 0, 0);
   sys(CROI_SYS_HANDLE_CLOSE, process, 0, 0, 0, 0);
   sys(CROI_SYS_HANDLE_CLOSE, job, 0, 0, 0, 0);
   int64_t taken = -1;
