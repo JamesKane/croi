@@ -16,6 +16,9 @@ interrupts: `DeviceIrqs.setKernelMsiHandler` (amd64 MSIs) and
 dispatched without `tableLock`. Boot test mode 18's startup block carries
 the first unit's registers and type and segment 0's ECAM (words 5-7).
 
+`boot-plain-machine` (`qemu.sh --plain`) boots without any IOMMU or the
+edu device: the IOMMU self-test is skipped and the rest must pass.
+
 ## Intel VT-d (K12a)
 
 Intel VT-d, K12a (Kernel/Iommu/IntelIommu.swift):

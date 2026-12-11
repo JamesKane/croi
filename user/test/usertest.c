@@ -1393,6 +1393,11 @@ static int64_t drivers(const startup_t *s) {
                  resource_create(root, CROI_RSRC_KIND_IOPORT, 0x20, 2, &other) == ERR_ACCESS_DENIED &&
                  sys(CROI_SYS_IOPORTS_REQUEST, ports, 0x81, 1, 0, 0) == ERR_OUT_OF_RANGE &&
                  sys(CROI_SYS_IOPORTS_REQUEST, ports, 0x80, 1, 0, 0) == 0);
+  // PCI's configuration ports can be claimed, all eight: 0xCF9, the reset
+  // register, lies inside them, and refusing it broke port-based PCI.
+  uint32_t pci = 0;
+  CHECK(752, resource_create(root, CROI_RSRC_KIND_IOPORT, 0xCF8, 8, &pci) == 0 &&
+                 sys(CROI_SYS_HANDLE_CLOSE, pci, 0, 0, 0, 0) == 0);
   __asm__ volatile("outb %%al, $0x80" ::"a"(0));
   CHECK(229, sys(CROI_SYS_IOPORTS_RELEASE, ports, 0x80, 1, 0, 0) == 0);
   uint32_t channel = exception_channel(s->process);

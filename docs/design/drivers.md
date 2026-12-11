@@ -51,6 +51,9 @@ User/IoPorts.swift, include/resource.h, include/vmo.h; Todhchai M3):
   is the root resource) reads a device register through a physical VMO
   per arch (q35 ECAM at 0xE0000000, the PL031, the goldfish RTC).
 
+usertest check 752 claims amd64's PCI configuration ports (0xCF8-0xCFF),
+which hold the reset register 0xCF9: refusing it broke port-based PCI.
+
 ## Firmware data for user space (K9b)
 
 Firmware data for user space, K9b (Kernel/User/BootData.swift,

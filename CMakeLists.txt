@@ -148,6 +148,13 @@ if(CROI_ARCH STREQUAL arm64 OR CROI_ARCH STREQUAL rv64)
   set_tests_properties(boot-lean-icount PROPERTIES TIMEOUT 120)
 endif()
 
+# A machine with neither an IOMMU nor the edu device: what needs them is
+# skipped, and the rest of the boot test must still pass.
+add_test(NAME boot-plain-machine
+  COMMAND ${CROI_QEMU} --plain --test "${CROI_BOOT_DONE}" ${CROI_EXITS}
+          ${CROI_ARCH} ${CROI_ESP_DIR} ${CMAKE_BINARY_DIR}/qemu-plain ${CROI_EDK2_DIR})
+set_tests_properties(boot-plain-machine PROPERTIES TIMEOUT 120)
+
 # Reboot (K10e): the machine resets; -no-reboot makes QEMU exit on it.
 set(_esp_reboot ${CMAKE_BINARY_DIR}/esp-reboot)
 file(CONFIGURE OUTPUT ${CMAKE_BINARY_DIR}/cmdline-reboot

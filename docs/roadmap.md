@@ -16,23 +16,25 @@ for Todhchai; its asks on croi so far are covered by existing calls
 early, not bolted on later. Reviewed against the requirements on
 2026-10-09 and re-synced on 2026-10-10.
 
+## Backports from VectraOS
+
+What croi still needs from VectraOS, by severity: `docs/backport.md`.
+
 ## Replacing the Todhchai check
 
 `todhchai-check` booted a consumer's own programs on the tree's kernel.
-Three things it covered, and what could replace each (none built yet):
+Three things it covered, and what stands in for each:
 
 - What the root resource grants. Its one recorded catch was refusing port
   0xCF9, which broke port-based PCI access while every croi test passed.
-  Replacement: usertest checks that the ranges a driver needs can be
-  claimed (amd64: ioports 0xCF8-0xCFF), next to check 228's refusals.
-- The ABI as a program outside croi's tests sees it. Replacement:
-  VectraOS's record of the statuses each syscall returns on the smoke
-  boot (`cmake/CheckSyscallStatuses.cmake`) and its frozen ABI facts. A
-  status record sees only paths the tests take, so it would not have
-  caught 0xCF9 by itself.
+  Done: usertest check 752 claims ioports 0xCF8-0xCFF (amd64).
 - A machine without an IOMMU or the edu device: its boots had neither,
-  and every `tools/qemu.sh` boot has both. Replacement: a `qemu.sh`
-  option and one lean boot on that machine.
+  and every other `tools/qemu.sh` boot has both. Done:
+  `boot-plain-machine` (`qemu.sh --plain`), the whole boot test.
+- The ABI as a program outside croi's tests sees it. Open: VectraOS's
+  record of the statuses each syscall returns on the smoke boot
+  (`cmake/CheckSyscallStatuses.cmake`) and its frozen ABI facts. A status
+  record sees only paths the tests take.
 
 ## M2 exit test (from Todhchai)
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Boot a croi EFI system partition under QEMU with edk2 firmware.
 #
-#   qemu.sh [--test <text>] [--exits] [--screendump <file.ppm>] [--registers-on <text>] [--iommu intel|amd] <amd64|arm64|rv64> <esp-dir> <work-dir> <edk2-dir> [qemu args...]
+#   qemu.sh [--test <text>] [--exits] [--screendump <file.ppm>] [--registers-on <text>] [--iommu intel|amd] [--plain] <amd64|arm64|rv64> <esp-dir> <work-dir> <edk2-dir> [qemu args...]
 #
 # The ESP directory is served as a virtual FAT drive. Writable firmware
 # variable stores are copied into <work-dir> on first use. With --test the
@@ -17,6 +17,8 @@
 # --iommu picks amd64's IOMMU (default intel; QEMU takes one at a time),
 # or on rv64 `base` for an IOMMU without MSI_FLAT. --aia (rv64): the APLIC and
 # IMSICs instead of the PLIC (K12i).
+# --plain: a machine with neither an IOMMU nor the edu device (every other
+# boot has both); consumers' machines may have neither.
 
 set -euo pipefail
 
@@ -26,6 +28,7 @@ screendump=
 registers_on=
 iommu=intel
 aia=
+plain=
 while [[ ${1:-} == --* ]]; do
   case $1 in
     --test) expect=${2:?--test needs the text to wait for}; shift 2 ;;
@@ -34,6 +37,7 @@ while [[ ${1:-} == --* ]]; do
     --registers-on) registers_on=${2:?--registers-on needs the text to wait for}; shift 2 ;;
     --iommu) iommu=${2:?--iommu needs intel or amd}; shift 2 ;;
     --aia) aia=1; shift ;;
+    --plain) plain=1; shift ;;
     *) echo "qemu.sh: unknown option $1" >&2; exit 2 ;;
   esac
 done
@@ -74,15 +78,23 @@ case $arch in
       amd-xt) iommu_device=amd-iommu,intremap=on,xtsup=on,dma-remap=on ;;
       *) echo "qemu.sh: --iommu takes intel, amd or amd-xt" >&2; exit 2 ;;
     esac
-    qemu=(qemu-system-x86_64 -machine q35 -cpu max -device "$iommu_device" -device edu,addr=0x10
+    devices=(-device "$iommu_device" -device edu,addr=0x10)
+    [[ -n $plain ]] && devices=()
+    qemu=(qemu-system-x86_64 -machine q35 -cpu max "${devices[@]}"
           -drive "if=pflash,format=raw,readonly=on,file=$edk2/ovmf/OVMF_CODE.fd"
           -drive "if=pflash,format=raw,file=$(vars "$edk2/ovmf/OVMF_VARS.fd" amd64-vars.fd)")
     ;;
   arm64)
     # ramfb gives the firmware a linear GOP framebuffer.
     # edu: DMA through the SMMUv3 for the IOMMU boot test (K12c).
-    qemu=(qemu-system-aarch64 -machine virt,acpi=on,iommu=smmuv3,gic-version=3 -cpu max -device ramfb
-          -device edu,addr=0x10
+    machine=virt,acpi=on,gic-version=3
+    devices=()
+    if [[ -z $plain ]]; then
+      machine+=,iommu=smmuv3
+      devices=(-device edu,addr=0x10)
+    fi
+    qemu=(qemu-system-aarch64 -machine "$machine" -cpu max -device ramfb
+          "${devices[@]}"
           -drive "if=pflash,format=raw,readonly=on,file=$edk2/aarch64/QEMU_EFI-pflash.raw"
           -drive "if=pflash,format=raw,file=$(vars "$edk2/aarch64/vars-template-pflash.raw" arm64-vars.raw)")
     ;;
@@ -107,8 +119,10 @@ case $arch in
     esac
     machine=virt,acpi=on
     [[ -n $aia ]] && machine+=,aia=aplic-imsic
+    devices=(-device "riscv-iommu-pci,addr=0x8$iommu_options" -device edu,addr=0x10)
+    [[ -n $plain ]] && devices=()
     qemu=(qemu-system-riscv64 -machine "$machine" -cpu max -device ramfb
-          -device "riscv-iommu-pci,addr=0x8$iommu_options" -device edu,addr=0x10
+          "${devices[@]}"
           -drive "if=pflash,format=raw,unit=0,readonly=on,file=$work/rv64-code.fd"
           -drive "if=pflash,format=raw,unit=1,file=$(vars "$edk2/riscv/RISCV_VIRT_VARS.fd" rv64-vars.fd 32M)")
     ;;
