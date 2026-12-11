@@ -2028,6 +2028,13 @@ static int64_t dma(const startup_t *s) {
                  sys(CROI_SYS_PMT_UNPIN, pmt, 0, 0, 0, 0) == 0 &&
                  sys(CROI_SYS_HANDLE_CLOSE, pmt, 0, 0, 0, 0) == ERR_BAD_HANDLE && bti_info(bti).pmo_count == 0 &&
                  sys(CROI_SYS_VMO_OP_RANGE, vmo, CROI_VMO_OP_DECOMMIT, 0, PAGE, 0) == 0);
+  // A driver may close its BTI before unpinning: the PMT holds it until its
+  // own handle is gone, which pmt_unpin closes last.
+  uint32_t first = 0;
+  CHECK(753, sys(CROI_SYS_BTI_CREATE, iommu, 0, 0x1235, (uint64_t)&first, 0) == 0 &&
+                 bti_pin(first, rw, vmo, 1, 0, PAGE, addrs, &pmt) == 0 &&
+                 sys(CROI_SYS_HANDLE_CLOSE, first, 0, 0, 0, 0) == 0 &&
+                 sys(CROI_SYS_PMT_UNPIN, pmt, 0, 0, 0, 0) == 0);
   // Closed without unpinning: quarantined until released.
   CHECK(309, bti_pin(bti, rw, vmo, 1, PAGE, PAGE, addrs, &pmt) == 0 &&
                  sys(CROI_SYS_HANDLE_CLOSE, pmt, 0, 0, 0, 0) == 0 && bti_info(bti).quarantine_count == 1 &&

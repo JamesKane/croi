@@ -221,6 +221,10 @@ syscalls 150-156; Todhchai item 14 without an IOMMU):
 - Pinning (`Vmo.pin`/`unpin`, `VmoRecord.pins`): commits the range and
   records it; decommit refuses pinned pages (VmError.pinned ->
   BAD_STATE), ZERO zeroes them in place, the cache policy can't change.
+- A PMT holds its BTI until it is destroyed (or quarantine hands it to
+  the BTI), not until unpin: pmt_unpin closes the handle afterwards, which
+  takes the BTI's lock, and a driver that had closed its BTI panicked the
+  kernel (usertest check 753; backported from VectraOS).
 - Quarantine: closing a PMT's handle while pinned (process death too)
   moves it to its BTI's list (the BTI holds it; it drops its own
   reference to the BTI); bti_release_quarantine unpins them. A BTI that
