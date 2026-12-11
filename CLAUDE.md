@@ -35,7 +35,11 @@ One CMake/Ninja tree per arch, `build/<arch>/`. Toolchain is pinned by
     ninja -C build/rv64 run             # boot interactively (Ctrl-A x quits)
 
 QEMU uses the edk2 firmware in `/usr/share/edk2` (`-DCROI_EDK2_DIR=` to
-override); `build/<arch>/esp/` is served to it as a FAT drive.
+override); `build/<arch>/esp/` is served to it as a FAT drive. Without
+`/usr/share/edk2` (macOS), `cmake/Edk2.cmake` derives that layout under
+`build/<arch>/edk2` from Homebrew's QEMU. A Mac also needs Homebrew's bash
+and coreutils (`tools/qemu.sh`); `tools/bench.py` and `tools/zircon-bench`
+need Linux and KVM.
 
 ## Todhchai's programs (todhchai-check)
 

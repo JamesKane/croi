@@ -10,6 +10,9 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
 
+if(NOT DEFINED CROI_EDK2_DIR AND NOT EXISTS /usr/share/edk2)
+  include(cmake/Edk2.cmake)  # Homebrew's QEMU: its flat images in qemu.sh's layout
+endif()
 set(CROI_EDK2_DIR /usr/share/edk2 CACHE PATH "edk2 firmware images for QEMU")
 set(CROI_CMDLINE "croi.test=1" CACHE STRING "Kernel command line written to the ESP (\\croi\\cmdline)")
 set(CROI_USERBOOT_NEXT "bin/m2" CACHE STRING "The bootfs program userboot starts (userboot.next=)")

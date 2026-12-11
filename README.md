@@ -163,7 +163,9 @@ These are additions Todhchai needs. Each was checked against Zircon first.
 
 The toolchain is pinned in `.swift-version` and found through
 [swiftly](https://github.com/swiftlang/swiftly). QEMU runs with edk2
-firmware from `/usr/share/edk2`.
+firmware from `/usr/share/edk2`; where that is missing (macOS), the images
+come from Homebrew's QEMU (`cmake/Edk2.cmake`). On a Mac you also need
+Homebrew's bash (4 or later) and coreutils (`timeout`) for `tools/qemu.sh`.
 
 ```sh
 cmake --workflow --preset amd64     # configure, build, QEMU smoke test
