@@ -199,6 +199,11 @@ enum Iort {
     nonisolated(unsafe) static var smmuCount = 0
     nonisolated(unsafe) static var mappings = InlineArray<16, Mapping>(repeating: Mapping())
     nonisolated(unsafe) static var mappingCount = 0
+    /// Per SMMUv3: the highest stream id a named component (type 1, a
+    /// platform device) is routed to. Only to size its stream table: a table
+    /// sized by the root complexes alone aborted such a device's stream
+    /// (C_BAD_STREAMID).
+    nonisolated(unsafe) static var namedTop = InlineArray<4, UInt32>(repeating: 0)
     /// Routes to the ITS (K12h): from a root complex (`smmu` -1) or from an
     /// SMMUv3's stream ids (`smmu` its index), to ITS DeviceIDs.
     nonisolated(unsafe) static var itsMappings = InlineArray<16, Mapping>(repeating: Mapping())
@@ -305,6 +310,22 @@ enum Iort {
                         itsMappingCount += 1
                     }
                 }
+                if type == 1 {
+                    let count = Int(unsafe table.unsafeLoadUnaligned(fromByteOffset: at + 8, as: UInt32.self))
+                    let array = Int(unsafe table.unsafeLoadUnaligned(fromByteOffset: at + 12, as: UInt32.self))
+                    for m in 0..<count {
+                        let entry = at + array + 20 * m
+                        guard entry + 20 <= table.byteCount else { break }
+                        let target = unsafe table.unsafeLoadUnaligned(fromByteOffset: entry + 12, as: UInt32.self)
+                        let flags = unsafe table.unsafeLoadUnaligned(fromByteOffset: entry + 16, as: UInt32.self)
+                        let output = unsafe table.unsafeLoadUnaligned(fromByteOffset: entry + 8, as: UInt32.self)
+                        // A single mapping's id is its output base; else the
+                        // range's last (the count field is one less).
+                        let idCount = unsafe table.unsafeLoadUnaligned(fromByteOffset: entry + 4, as: UInt32.self)
+                        let top = flags & 1 != 0 ? output : output &+ idCount
+                        for s in 0..<smmuCount where smmus[s].offset == target { namedTop[s] = max(namedTop[s], top) }
+                    }
+                }
                 if type == 2 {
                     let count = Int(unsafe table.unsafeLoadUnaligned(fromByteOffset: at + 8, as: UInt32.self))
                     let array = Int(unsafe table.unsafeLoadUnaligned(fromByteOffset: at + 12, as: UInt32.self))
@@ -375,7 +396,7 @@ enum Iort {
 
     /// The highest stream id any root complex reaches SMMU `smmu` with.
     static func maxStreamId(smmu: Int) -> UInt32 {
-        var top: UInt32 = 0
+        var top: UInt32 = smmu < namedTop.count ? namedTop[smmu] : 0
         for i in 0..<mappingCount where mappings[i].smmu == smmu && mappings[i].count > 0 {
             top = max(top, mappings[i].outputBase &+ mappings[i].count - 1)
         }

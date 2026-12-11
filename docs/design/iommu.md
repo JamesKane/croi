@@ -221,3 +221,6 @@ checks 409-410 on every arch: edu's MSI through its BTI's domain):
 - An SMMUv3 command error replaces the failed command with a CMD_SYNC
   before it is acknowledged: acknowledged alone, the queue stayed stopped at
   it and later invalidations (callers use try?) never ran.
+- An SMMUv3's linear stream table is sized by the highest stream id of its
+  root complexes and of the IORT's named components (a platform device's
+  stream was aborted, C_BAD_STREAMID, in a table sized by the former).

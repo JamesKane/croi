@@ -442,6 +442,33 @@ enum Channels {
             ?? nil
     }
 
+    /// A request was read and then lost (its copy-out faulted): its caller
+    /// lends nothing to this reader, who will never reply. The call is found
+    /// by txid among those made through the peer end.
+    static func undoDonation(_ object: ObjectPointer, txid: UInt32) {
+        guard txid != 0 else { return }
+        let me = ChannelPointer(object: object)
+        var found: CallRecordPointer? = nil
+        me.pointee.shared.pointee.lock.withLock {
+            guard me.pointee.peer != 0 else { return }
+            let them = ChannelPointer(object: ObjectPointer(address: me.pointee.peer))
+            for i in 0..<them.pointee.calls.count {
+                let call = CallRecordPointer(address: them.pointee.calls[i])
+                if call.pointee.txid == txid, call.pointee.state == .pending {
+                    call.retain()
+                    found = call
+                    return
+                }
+            }
+        }
+        guard let call = found else { return }
+        Scheduler.locked {
+            guard call.pointee.state == .pending, call.queue.pointee.owner == Scheduler.current else { return }
+            _ = Scheduler.setOwner(call.queue, nil)
+        }
+        call.release()
+    }
+
     /// `donates`: the caller of a request read lends its profile to the
     /// reader; a request discarded (MAY_DISCARD) is never answered, so it
     /// lends nothing (it lent until the caller's deadline).

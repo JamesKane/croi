@@ -87,7 +87,13 @@ extension Syscalls {
                 if size.handles > 0 { try check(a[3], Int(size.handles) * entry) }
                 taken = try Channels.read(channel.object, ifFits: size)
             }
-            try deliver(taken!, to: table, bytes: a[2], handles: a[3], infos: infos)
+            let txid = taken!.pointee.txid
+            do throws(Status) {
+                try deliver(taken!, to: table, bytes: a[2], handles: a[3], infos: infos)
+            } catch {
+                Channels.undoDonation(channel.object, txid: txid)  // the message is lost: nobody replies
+                throw error
+            }
         case 213:  // channel_write_etc(channel, options, bytes, num_bytes, dispositions, num_handles), K13e
             let channel: ObjectRef
             do throws(Status) {
