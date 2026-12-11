@@ -1,5 +1,6 @@
 import CKernel
 import Fmt
+import PageTables
 
 /// Boot self-test for the address-space review (VectraOS's wave 3, rows
 /// 1, 2, 6 and 12): the work under the aspace lock is bounded, a refused

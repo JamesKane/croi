@@ -131,6 +131,20 @@ enum PortSelfTest {
                   packet.payload[1] == 4 * KernelLayout.pageSize, packet.payload[3] == 1 else {
                 panic("port self-test: pressure packet")
             }
+
+            // The last handle of a port cancels its async waits: a wait holds
+            // a reference to its port, so the port (and its packets) stayed
+            // for as long as the source never signalled.
+            let liveNow = Objects.live.load(ordering: .relaxed)
+            let lone = try table.add(try Ports.create(), rights: PortObject.defaultRights)
+            let quiet = try table.add(try EventObject.create(), rights: EventObject.defaultRights)
+            try Observers.waitAsync(table, quiet, port: lone, key: 5, signals: Signals.signaled, options: 0)
+            try table.close(lone)
+            guard Objects.live.load(ordering: .relaxed) == liveNow + 1 else {
+                panic("port self-test: a closed port stayed for its async wait")
+            }
+            try table.close(quiet)
+            guard Objects.live.load(ordering: .relaxed) == liveNow else { panic("port self-test: leaked") }
         } catch {
             panic("port self-test: unexpected status")
         }

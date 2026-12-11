@@ -139,6 +139,8 @@ enum Objects {
     static func lastHandleClosed(_ object: ObjectPointer) {
         switch object.header.type {
         case .timer: TimerObjects.lastHandleClosed(object)
+        case .channel: Channels.lastHandleClosed(object)
+        case .port: Ports.lastHandleClosed(object)
         default: break
         }
     }

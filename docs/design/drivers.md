@@ -268,3 +268,9 @@ SMC calls, K13i (User/SmcSyscalls.swift, smp.S `arch_smccc_call`, syscall
 - Mode 17's `smc`: PSCI_VERSION through a one-function resource on arm64
   (QEMU's PSCI over HVC), OUT_OF_RANGE outside it, CPU_OFF and SYSTEM_OFF
   refused.
+
+- interrupt_set_affinity on an MSI-X vector (amd64) makes the new vector
+  and installs its handler before the object lock, swaps the state under
+  it, and gives the old vector up after (`MsiInterrupts.retargetUnlocked`):
+  the IRQ table's lock comes before an interrupt's object lock
+  (`dispatchMsi` fires under it), and the old order deadlocked.

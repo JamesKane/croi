@@ -579,7 +579,17 @@ struct SmmuUnit: ~Copyable {
                 console.write(decimal: UInt64((consumer >> 24) & 0x7F))
                 console.write("\n")
             }
-            // Acknowledge; the failed command is skipped by moving on.
+            // The failed command is replaced by a CMD_SYNC before the error
+            // is acknowledged: acknowledged alone, the queue stayed stopped
+            // at it, and every later invalidation (callers use try?) never
+            // ran, leaving devices translating through stale entries.
+            let size: UInt32 = 1 << SmmuV3.commandLog2
+            let failed = UInt64(consumer & (size - 1))
+            let slot = unsafe UnsafeMutablePointer<UInt64>(
+                bitPattern: UInt(KernelLayout.physmap(pointee.commandQueue) + failed * 16))!
+            unsafe slot[0] = 0x46
+            unsafe slot[1] = 0
+            flushTables(pointee.commandQueue + failed * 16, 16)
             write32(SmmuV3.gerrorN, read32(SmmuV3.gerror))
             throw .internalError
         }

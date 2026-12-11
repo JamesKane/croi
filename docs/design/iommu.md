@@ -217,3 +217,7 @@ checks 409-410 on every arch: edu's MSI through its BTI's domain):
   files), so rv64 still has no identity-level remapping and check 297
   skips it. `boot-riscv-iommu-base` (no MSI_FLAT, with AIA) covers the
   identity-mapped files alone.
+
+- An SMMUv3 command error replaces the failed command with a CMD_SYNC
+  before it is acknowledged: acknowledged alone, the queue stayed stopped at
+  it and later invalidations (callers use try?) never ran.

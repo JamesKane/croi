@@ -424,3 +424,12 @@ handler up the tree; the list is on the heap.
 - A first thread whose spawn fails takes the process down with it. A thread
   killed by its own fault is marked killPending, so its THREAD_EXITING
   doesn't wait on a debugger.
+
+- A channel closes at its last handle (Zircon's on_zero_handles), not when
+  the last reference goes: a `channel_call` holds one, so the peer never saw
+  PEER_CLOSED and the call waited for its deadline. Unread messages stay
+  queued until destruction (which frees them in a loop). A port cancels its
+  async waits at its last handle: a wait holds a reference to its port.
+- A read that finds a channel's queue empty clears a READABLE a write's
+  late set had left (the next write's set was no rise). A request discarded
+  by MAY_DISCARD lends its caller's profile to nobody.

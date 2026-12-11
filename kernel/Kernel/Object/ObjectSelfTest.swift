@@ -87,6 +87,55 @@ enum ObjectSelfTest {
             Scheduler.sleep(until: Clock.now() + ms)  // let it block
             try table.close(doomed)
             guard canceled.join() == 0 else { panic("object self-test: close didn't cancel the wait") }
+
+            // A write sets READABLE after its unlock, so the set can land
+            // after the read that emptied the queue has cleared it: the
+            // next read that finds it empty clears the stale bit (else the
+            // next write's set was no rise, and an edge waiter never woke).
+            let (writer, reader) = try Channels.create()
+            func send() throws(Status) {
+                guard let message = MessagePointer.allocate(bytes: 4, handles: 0) else { throw .noMemory }
+                try Channels.write(writer, message)
+            }
+            try send()
+            guard reader.signals & UInt32(CROI_SIGNAL_READABLE) != 0 else { panic("object self-test: not readable") }
+            guard let taken = try Channels.read(reader, ifFits: (4, 0)) else { panic("object self-test: read") }
+            taken.free()
+            guard reader.signals & UInt32(CROI_SIGNAL_READABLE) == 0 else { panic("object self-test: still readable") }
+            reader.updateSignals(clear: 0, set: UInt32(CROI_SIGNAL_READABLE))  // the late set
+            do throws(Status) {
+                _ = try Channels.peek(reader)
+                panic("object self-test: peeked an empty channel")
+            } catch { guard error == .shouldWait else { panic("object self-test: peek's status") } }
+            guard reader.signals & UInt32(CROI_SIGNAL_READABLE) == 0 else { panic("object self-test: stale READABLE kept") }
+            reader.updateSignals(clear: 0, set: UInt32(CROI_SIGNAL_READABLE))
+            do throws(Status) {
+                _ = try Channels.read(reader, ifFits: (4, 0))
+                panic("object self-test: read an empty channel")
+            } catch { guard error == .shouldWait else { panic("object self-test: read's status") } }
+            guard reader.signals & UInt32(CROI_SIGNAL_READABLE) == 0 else { panic("object self-test: stale READABLE kept (read)") }
+            try send()
+            guard reader.signals & UInt32(CROI_SIGNAL_READABLE) != 0 else { panic("object self-test: the next write didn't rise") }
+            guard let again = try Channels.read(reader, ifFits: (4, 0)) else { panic("object self-test: read again") }
+            again.free()
+            writer.release()
+            reader.release()
+
+            // The last handle of a channel closes it though a call through
+            // it holds a reference: the peer sees PEER_CLOSED, and the
+            // call ends (it waited for its deadline).
+            let (c0, c1) = try Channels.create()
+            let h0 = try table.add(c0, rights: ChannelObject.defaultRights)
+            let h1 = try table.add(c1, rights: ChannelObject.defaultRights)
+            callHandle = h0
+            calling.store(0, ordering: .relaxed)
+            let caller = spawn(Smp.count - 1, callWorker)
+            waitUntil { calling.load(ordering: .relaxed) == 1 }
+            Scheduler.sleep(until: Clock.now() + 20 * ms)  // let it block
+            try table.close(h0)
+            guard caller.join() == 0 else { panic("object self-test: a call outlived its channel's last handle") }
+            guard c1.signals & UInt32(CROI_SIGNAL_PEER_CLOSED) != 0 else { panic("object self-test: the peer never saw PEER_CLOSED") }
+            try table.close(h1)
         } catch {
             panic("object self-test: unexpected status")
         }
@@ -143,6 +192,28 @@ enum ObjectSelfTest {
             }
         } catch {}
         return 0
+    }
+
+    nonisolated(unsafe) private static var callHandle: UInt32 = 0
+    private static let calling = Atomic<Int>(0)
+
+    private static let callWorker: Thread.Entry = { _ in
+        do throws(Status) {
+            return try withTable { (table: borrowing HandleTable) throws(Status) -> Int in
+                let channel = try table.get(callHandle, type: .channel)
+                guard let message = MessagePointer.allocate(bytes: 4, handles: 0) else { return 3 }
+                calling.store(1, ordering: .relaxed)
+                do throws(Status) {
+                    let reply = try Channels.call(channel.object, message, deadline: Clock.now() + 2000 * ms)
+                    reply.free()
+                    return 1
+                } catch {
+                    return error == .peerClosed ? 0 : 2
+                }
+            }
+        } catch {
+            return 4
+        }
     }
 
     private static let waitCanceled: Thread.Entry = { _ in

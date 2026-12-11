@@ -374,21 +374,24 @@ enum Ports {
         }
     }
 
-    /// port_cancel_key (K13e): every async wait to this port with `key`,
-    /// whatever its source, and every queued packet with it (user packets
-    /// too; not kernel sources' or interrupts'). NOT_FOUND if none.
-    static func cancelKey(_ table: borrowing HandleTable, port portHandle: UInt32, options: UInt64,
-                          key: UInt64) throws(Status) {
-        guard options == 0 else { throw .invalidArgs }
-        let portRef = try table.get(portHandle, type: .port, rights: .write)
-        let port = PortPointer(object: portRef.object)
+    /// Every async wait to `port` (with `key`, or any key), whatever its
+    /// source: the observers go with their packets and the port references
+    /// they held. True if any did.
+    @discardableResult
+    static func cancelBindings(_ port: PortPointer, key: UInt64?) -> Bool {
         var objects = UniqueArray<UInt64>()
         port.pointee.packetsLock.withLock {
+            // An object appears once per wait, usually in a row: only
+            // neighbours are folded (a scan for repeats was quadratic with
+            // interrupts masked; a source met again finds nothing left).
+            var last: UInt64 = 0
             for i in 0..<port.pointee.watched.count {
                 let address = port.pointee.watched[i]
-                var seen = false
-                for j in 0..<objects.count where objects[j] == address { seen = true }
-                if !seen, ObjectPointer(address: address).tryRetain() { objects.append(address) }
+                if address == last { continue }
+                if ObjectPointer(address: address).tryRetain() {
+                    objects.append(address)
+                    last = address
+                }
             }
         }
         var found = false
@@ -399,7 +402,8 @@ enum Ports {
                 var cursor = source.header.observers
                 while let observer = cursor {
                     cursor = observer.pointee.next
-                    if case .port(let p, let k, let packet, _) = observer.pointee.kind, p == port.object.address, k == key {
+                    if case .port(let p, let k, let packet, _) = observer.pointee.kind, p == port.object.address,
+                       key == nil || k == key {
                         if let previous { previous.pointee.next = observer.pointee.next } else { source.header.observers = observer.pointee.next }
                         untrack(p, source)
                         QueuedPacketPointer(address: packet).free()
@@ -413,6 +417,26 @@ enum Ports {
             }
             source.release()
         }
+        return found
+    }
+
+    /// Zircon's on_zero_handles for a port: its async waits are cancelled.
+    /// A ONCE wait holds a reference to its port, so a port nobody could
+    /// reach any more stayed, with its packets, until its source signalled
+    /// (never, if it didn't).
+    static func lastHandleClosed(_ object: ObjectPointer) {
+        cancelBindings(PortPointer(object: object), key: nil)
+    }
+
+    /// port_cancel_key (K13e): every async wait to this port with `key`,
+    /// whatever its source, and every queued packet with it (user packets
+    /// too; not kernel sources' or interrupts'). NOT_FOUND if none.
+    static func cancelKey(_ table: borrowing HandleTable, port portHandle: UInt32, options: UInt64,
+                          key: UInt64) throws(Status) {
+        guard options == 0 else { throw .invalidArgs }
+        let portRef = try table.get(portHandle, type: .port, rights: .write)
+        let port = PortPointer(object: portRef.object)
+        var found = cancelBindings(port, key: key)
         var removed = UniqueArray<QueuedPacketPointer>()
         port.pointee.packetsLock.withLock {
             var previous: UInt64 = 0

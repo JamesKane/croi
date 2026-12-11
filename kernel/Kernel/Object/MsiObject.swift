@@ -276,25 +276,61 @@ enum MsiInterrupts {
         program(state)
         if !masked { setMasked(state, false) }
         #else
-        guard DeviceIrqs.msiMessage(cpu: cpu, vector: DeviceIrqs.msiFirstVector) != nil else { throw .notSupported }
-        guard let vector = DeviceIrqs.allocateMsi(cpu: cpu, count: 1) else { throw .noResources }
-        DeviceIrqs.prepareMsi(cpu: cpu, vector: vector, source: nil)
-        DeviceIrqs.setMsiHandler(cpu: cpu, vector: vector, object.address)
-        setMasked(state, true)
-        let (oldCpu, oldVector, oldOwn) = (state.pointee.cpu, state.pointee.vector, state.pointee.ownVector)
-        state.pointee.cpu = cpu
-        state.pointee.vector = vector
-        state.pointee.ownVector = true
-        program(state)
-        if !masked { setMasked(state, false) }
-        DeviceIrqs.setMsiHandler(cpu: oldCpu, vector: oldVector, 0)
-        DeviceIrqs.releaseMsi(cpu: oldCpu, vector: oldVector)
-        if oldOwn { DeviceIrqs.freeMsi(cpu: oldCpu, vector: oldVector, count: 1) }
+        throw .notSupported  // amd64 moves a vector outside the object lock: `retargetUnlocked`
         #endif
         #else
         throw .notSupported
         #endif
     }
+
+    #if arch(x86_64)
+    /// `retarget` on amd64, object lock NOT held. The IRQ table's lock is
+    /// taken before an interrupt's object lock (`dispatchMsi` fires under
+    /// it), so a vector's table work can't be done under the object lock as
+    /// `retarget` once did (a deadlock with an MSI arriving). The new
+    /// vector is made first, the state swapped under the object lock, and
+    /// the old vector given up last (`setMsiHandler(…, 0)` waits out a
+    /// handler in flight, which takes the object lock).
+    static func retargetUnlocked(_ object: ObjectPointer, cpu: Int) throws(Status) {
+        let interrupt = InterruptPointer(object: object)
+        let (state, oldCpu) = try object.header.lock.withLock { () throws(Status) -> (MsiStatePointer, Int) in
+            guard interrupt.pointee.state != .destroyed else { throw .canceled }
+            let state = MsiStatePointer(address: interrupt.pointee.msi)
+            guard state.pointee.msix else { throw .notSupported }
+            return (state, state.pointee.cpu)
+        }
+        guard cpu != oldCpu else { return }
+        guard DeviceIrqs.msiMessage(cpu: cpu, vector: DeviceIrqs.msiFirstVector) != nil else { throw .notSupported }
+        guard let vector = DeviceIrqs.allocateMsi(cpu: cpu, count: 1) else { throw .noResources }
+        DeviceIrqs.prepareMsi(cpu: cpu, vector: vector, source: nil)
+        DeviceIrqs.setMsiHandler(cpu: cpu, vector: vector, object.address)
+        var old: (cpu: Int, vector: UInt32, own: Bool)? = nil
+        object.header.lock.withLock {
+            // Gone or moved meanwhile: the new vector is given back.
+            guard interrupt.pointee.state != .destroyed, interrupt.pointee.msi == state.address,
+                  state.pointee.cpu == oldCpu else { return }
+            let parked = interrupt.pointee.level && (interrupt.pointee.state == .needAck
+                || interrupt.pointee.state == .triggered)
+            setMasked(state, true)
+            old = (state.pointee.cpu, state.pointee.vector, state.pointee.ownVector)
+            state.pointee.cpu = cpu
+            state.pointee.vector = vector
+            state.pointee.ownVector = true
+            program(state)
+            if !parked { setMasked(state, false) }
+        }
+        if let old {
+            DeviceIrqs.setMsiHandler(cpu: old.cpu, vector: old.vector, 0)
+            DeviceIrqs.releaseMsi(cpu: old.cpu, vector: old.vector)
+            if old.own { DeviceIrqs.freeMsi(cpu: old.cpu, vector: old.vector, count: 1) }
+        } else {
+            DeviceIrqs.setMsiHandler(cpu: cpu, vector: vector, 0)
+            DeviceIrqs.releaseMsi(cpu: cpu, vector: vector)
+            DeviceIrqs.freeMsi(cpu: cpu, vector: vector, count: 1)
+            throw .canceled
+        }
+    }
+    #endif
 
     /// Destroyed: masked, and no handler runs for it once this returns.
     static func detach(_ state: MsiStatePointer) {

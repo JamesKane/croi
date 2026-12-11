@@ -504,3 +504,8 @@ enforced as "Timing discipline" says; `Budgets.timingIsReal` is the
 CPUID check), ~18 ns under KVM. amd64 `arch_percpu` is a %gs-relative load of the
 record's `self` field (CROI_PERCPU_SELF), not rdmsr; GS points at a
 zeroed dummy record until a CPU has its own.
+
+- GIC-700 erratum 2941627 (variants 0-2, matched on GICD_IIDR): after an
+  SPI's EOI whose IROUTER names another CPU, a `dsb sy` and a write of
+  ICACTIVER, as Linux's gic_eoi_irq. Untested here (QEMU's GIC doesn't
+  match).

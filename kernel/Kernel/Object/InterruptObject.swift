@@ -470,6 +470,23 @@ enum InterruptObjects {
             }
         }
         guard cpu >= 0 else { throw .invalidArgs }
+        #if arch(x86_64)
+        // An MSI-X vector moves outside the object lock (see
+        // `retargetUnlocked`).
+        let viaMsi = try object.header.lock.withLock { () throws(Status) -> Bool in
+            guard interrupt.pointee.state != .destroyed else { throw .canceled }
+            return interrupt.pointee.msi != 0
+        }
+        if viaMsi {
+            try MsiInterrupts.retargetUnlocked(object, cpu: cpu)
+            object.header.lock.withLock {
+                interrupt.pointee.affinity = mask
+                interrupt.pointee.cpu = cpu
+            }
+            latencyChanged(object)
+            return
+        }
+        #endif
         try object.header.lock.withLock { () throws(Status) in
             guard interrupt.pointee.state != .destroyed else { throw .canceled }
             // Open again after the move unless it waits for an ack.

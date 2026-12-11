@@ -246,10 +246,39 @@ enum Channels {
     static func destroy(_ object: ObjectPointer) {
         let me = ChannelPointer(object: object)
         let shared = me.pointee.shared
+        close(object, freeUnread: true)
+        shared.release()
+        Objects.free(object, as: ChannelObject.self)
+    }
+
+    /// Zircon's on_zero_handles: the last handle is gone, and the channel
+    /// closes now, though a call through it still holds a reference (the
+    /// peer never saw PEER_CLOSED while one did, and a call pending in the
+    /// other direction waited for ever). Idempotent: destroy closes too.
+    ///
+    /// Unread messages stay queued until the object is destroyed (which
+    /// frees them in a loop: closing the handles they carry from here would
+    /// nest as deep as a chain of channels each holding the next).
+    static func lastHandleClosed(_ object: ObjectPointer) { close(object, freeUnread: false) }
+
+    private static func close(_ object: ObjectPointer, freeUnread: Bool) {
+        let me = ChannelPointer(object: object)
+        let shared = me.pointee.shared
         var peer: ObjectPointer? = nil
         var orphaned = UniqueArray<UInt64>()  // callers on the peer waiting for our replies
         var unread: UInt64 = 0
         shared.pointee.lock.withLock {
+            // Calls made through this end, waiting for the peer's reply.
+            if me.pointee.peer != 0 {
+                for i in 0..<me.pointee.calls.count {
+                    let call = CallRecordPointer(address: me.pointee.calls[i])
+                    if call.pointee.state == .pending {
+                        call.pointee.state = .peerClosed
+                        call.retain()
+                        orphaned.append(call.address)
+                    }
+                }
+            }
             if me.pointee.peer != 0 {
                 let other = ObjectPointer(address: me.pointee.peer)
                 let them = ChannelPointer(object: other)
@@ -265,9 +294,11 @@ enum Channels {
                 if other.tryRetain() { peer = other }
             }
             me.pointee.peer = 0
-            unread = me.pointee.head
-            me.pointee.head = 0
-            me.pointee.tail = 0
+            if freeUnread {
+                unread = me.pointee.head
+                me.pointee.head = 0
+                me.pointee.tail = 0
+            }
         }
         if let peer {
             peer.updateSignals(clear: CROI_SIGNAL_WRITABLE, set: CROI_SIGNAL_PEER_CLOSED)
@@ -280,8 +311,6 @@ enum Channels {
             cursor = message.pointee.next
             message.free()
         }
-        shared.release()
-        Objects.free(object, as: ChannelObject.self)
     }
 
     /// Wakes a call's caller (its state already decided) and ends any
@@ -367,11 +396,34 @@ enum Channels {
     /// (with why: SHOULD_WAIT or PEER_CLOSED).
     static func peek(_ object: ObjectPointer) throws(Status) -> (bytes: UInt32, handles: UInt32) {
         let me = ChannelPointer(object: object)
-        return try me.pointee.shared.pointee.lock.withLock { () throws(Status) -> (UInt32, UInt32) in
-            guard me.pointee.head != 0 else { throw me.pointee.peer == 0 ? .peerClosed : .shouldWait }
-            let first = MessagePointer(address: me.pointee.head)
-            return (first.pointee.bytes, first.pointee.handles)
+        do throws(Status) {
+            return try me.pointee.shared.pointee.lock.withLock { () throws(Status) -> (UInt32, UInt32) in
+                guard me.pointee.head != 0 else { throw me.pointee.peer == 0 ? .peerClosed : .shouldWait }
+                let first = MessagePointer(address: me.pointee.head)
+                return (first.pointee.bytes, first.pointee.handles)
+            }
+        } catch {
+            if error == .shouldWait { clearStaleReadable(object) }
+            throw error
         }
+    }
+
+    /// Clears READABLE, then sets it again (a rise, so its bindings fire)
+    /// if a write refilled the queue meanwhile: the queue was emptied.
+    private static func clearReadable(_ object: ObjectPointer) {
+        object.updateSignals(clear: CROI_SIGNAL_READABLE, set: 0)
+        let me = ChannelPointer(object: object)
+        let refilled = me.pointee.shared.pointee.lock.withLock { me.pointee.head != 0 }
+        if refilled { object.updateSignals(clear: 0, set: CROI_SIGNAL_READABLE) }
+    }
+
+    /// A read found the queue empty: a READABLE still set is stale, and
+    /// cleared. A write sets READABLE after its unlock, so its set may come
+    /// after the read that took its message had cleared it; left set, the
+    /// next write's set was no rise (an edge waiter or a persistent binding
+    /// never fired) and level waiters spun.
+    static func clearStaleReadable(_ object: ObjectPointer) {
+        if object.signals & CROI_SIGNAL_READABLE != 0 { clearReadable(object) }
     }
 
     /// Takes the next message if it fits `limit` (the sizes the reader
@@ -386,27 +438,46 @@ enum Channels {
 
     /// The next message if it doesn't fit `capacity` (MAY_DISCARD), else nil.
     static func discard(_ object: ObjectPointer, ifLargerThan capacity: (bytes: UInt32, handles: UInt32)) -> MessagePointer? {
-        (try? take(object) { bytes, handles in bytes > capacity.bytes || handles > capacity.handles }) ?? nil
+        (try? take(object, donates: false) { bytes, handles in bytes > capacity.bytes || handles > capacity.handles })
+            ?? nil
     }
 
-    private static func take(_ object: ObjectPointer, _ accept: (UInt32, UInt32) -> Bool) throws(Status)
+    /// `donates`: the caller of a request read lends its profile to the
+    /// reader; a request discarded (MAY_DISCARD) is never answered, so it
+    /// lends nothing (it lent until the caller's deadline).
+    private static func take(_ object: ObjectPointer, donates: Bool = true, _ accept: (UInt32, UInt32) -> Bool) throws(Status)
         -> MessagePointer? {
         let me = ChannelPointer(object: object)
+        var emptied = false, empty = false
         let taken = try me.pointee.shared.pointee.lock.withLock { () throws(Status) -> MessagePointer? in
-            guard me.pointee.head != 0 else { throw me.pointee.peer == 0 ? .peerClosed : .shouldWait }
+            guard me.pointee.head != 0 else {
+                if me.pointee.peer == 0 { throw .peerClosed }
+                empty = true
+                return nil
+            }
             let first = MessagePointer(address: me.pointee.head)
             guard accept(first.pointee.bytes, first.pointee.handles) else { return nil }
             me.pointee.head = first.pointee.next
-            if me.pointee.head == 0 { me.pointee.tail = 0 }
+            if me.pointee.head == 0 {
+                me.pointee.tail = 0
+                emptied = true
+            }
             me.pointee.queued -= 1
             first.pointee.next = 0
             return first
         }
+        if empty {
+            clearStaleReadable(object)
+            throw .shouldWait
+        }
         guard let message = taken else { return nil }
-        if me.pointee.head == 0 { object.updateSignals(clear: CROI_SIGNAL_READABLE, set: 0) }
+        // A write may have refilled the queue, and found READABLE still
+        // set, between the unlock and the clear: `clearReadable` sets it
+        // again.
+        if emptied { clearReadable(object) }
         Trace.event(CROI_TRACE_IPC, UInt16(CROI_TK_CHANNEL_READ), message.pointee.flow,
                     UInt64(message.pointee.bytes) | UInt64(message.pointee.handles) << 32)
-        if message.pointee.call != 0 {
+        if donates, message.pointee.call != 0 {
             let call = CallRecordPointer(address: message.pointee.call)
             Scheduler.locked {
                 guard call.pointee.state == .pending else { return }
