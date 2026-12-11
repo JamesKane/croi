@@ -7,6 +7,38 @@ import CKernel
 /// (bytes | handles << 32) and writes both actual counts through one
 /// pointer (two uint32_t).
 extension Syscalls {
+    /// Adds two new objects as handles and writes both values out: all or
+    /// nothing. A failed add or write closes what was added and releases
+    /// the objects (each used to leak the first handle, or the first
+    /// object).
+    static func addPair(_ table: borrowing HandleTable, _ first: ObjectPointer, _ second: ObjectPointer,
+                        _ rights0: Rights, _ rights1: Rights, _ out0: UInt64, _ out1: UInt64) throws(Status) {
+        let h0: UInt32
+        do throws(Status) {
+            h0 = try table.add(first, rights: rights0)
+        } catch {
+            first.release()
+            second.release()
+            throw error
+        }
+        let h1: UInt32
+        do throws(Status) {
+            h1 = try table.add(second, rights: rights1)
+        } catch {
+            try? table.close(h0)
+            second.release()
+            throw error
+        }
+        do throws(Status) {
+            try put(h0, out0)
+            try put(h1, out1)
+        } catch {
+            try? table.close(h0)
+            try? table.close(h1)
+            throw error
+        }
+    }
+
     static func ipcCall(_ number: UInt64, _ a: InlineArray<6, UInt64>, _ table: borrowing HandleTable) throws(Status) {
         let handle = UInt32(truncatingIfNeeded: a[0])
         switch number {
@@ -16,16 +48,7 @@ extension Syscalls {
             try check(a[1], 4)
             try check(a[2], 4)
             let (first, second) = try Channels.create()
-            let h0: UInt32
-            do throws(Status) {
-                h0 = try table.add(first, rights: ChannelObject.defaultRights)
-            } catch {
-                second.release()
-                throw error
-            }
-            let h1 = try table.add(second, rights: ChannelObject.defaultRights)
-            try put(h0, a[1])
-            try put(h1, a[2])
+            try addPair(table, first, second, ChannelObject.defaultRights, ChannelObject.defaultRights, a[1], a[2])
         case 81:  // channel_write(channel, options, bytes, num_bytes, handles, num_handles)
             let channel: ObjectRef
             do throws(Status) {
@@ -108,8 +131,13 @@ extension Syscalls {
                 reply.free()
                 throw .bufferTooSmall  // Zircon writes no actual counts here
             }
-            try put(reply.pointee.bytes, a[4])
-            try put(reply.pointee.handles, a[5])
+            do throws(Status) {
+                try put(reply.pointee.bytes, a[4])
+                try put(reply.pointee.handles, a[5])
+            } catch {
+                reply.free()  // its handles too
+                throw error
+            }
             try deliver(reply, to: table, bytes: args.rd_bytes, handles: args.rd_handles, infos: true)
         case 210:  // object_wait_many(croi_wait_item_t *items, count, deadline), K13e
             try waitMany(table, items: a[0], count: a[1], deadline: a[2])
@@ -140,8 +168,13 @@ extension Syscalls {
             let message = try build(table, channel: channel.object, bytes: args.wr_bytes, count: UInt64(args.wr_num_bytes),
                                     handles: args.wr_handles, handleCount: UInt64(args.wr_num_handles))
             let reply = try Channels.call(channel.object, message, deadline: a[2])
-            try put(reply.pointee.bytes, a[4])
-            try put(reply.pointee.handles, a[5])
+            do throws(Status) {
+                try put(reply.pointee.bytes, a[4])
+                try put(reply.pointee.handles, a[5])
+            } catch {
+                reply.free()
+                throw error
+            }
             guard reply.pointee.bytes <= args.rd_num_bytes, reply.pointee.handles <= args.rd_num_handles else {
                 reply.free()
                 throw .bufferTooSmall
@@ -153,33 +186,14 @@ extension Syscalls {
             try check(a[1], 4)
             try check(a[2], 4)
             let (first, second) = try Channels.createEventPair()
-            let h0: UInt32
-            do throws(Status) {
-                h0 = try table.add(first, rights: EventPairObject.defaultRights)
-            } catch {
-                second.release()
-                throw error
-            }
-            let h1 = try table.add(second, rights: EventPairObject.defaultRights)
-            try put(h0, a[1])
-            try put(h1, a[2])
+            try addPair(table, first, second, EventPairObject.defaultRights, EventPairObject.defaultRights, a[1], a[2])
         case 87:  // fifo_create(elem_count, elem_size, options, out0, out1), K13b
             guard a[2] == 0 else { throw .invalidArgs }
             try Policy.check(UInt32(CROI_POL_NEW_FIFO))
             try check(a[3], MemoryLayout<UInt32>.size)
             try check(a[4], MemoryLayout<UInt32>.size)
             let (first, second) = try Fifos.create(count: a[0], size: a[1])
-            let h0: UInt32
-            do throws(Status) {
-                h0 = try table.add(first, rights: FifoObject.defaultRights)
-            } catch {
-                first.release()
-                second.release()
-                throw error
-            }
-            let h1 = try table.add(second, rights: FifoObject.defaultRights)
-            try put(h0, a[3])
-            try put(h1, a[4])
+            try addPair(table, first, second, FifoObject.defaultRights, FifoObject.defaultRights, a[3], a[4])
         case 88, 89:  // fifo_write / fifo_read(fifo, elem_size, data, count, size_t *actual)
             if a[4] != 0 { try check(a[4], MemoryLayout<UInt64>.size) }
             let fifo = try table.get(handle, type: .fifo, rights: number == 88 ? .write : .read)

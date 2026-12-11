@@ -112,9 +112,42 @@ enum HeapFaultSelfTest {
                 return .counters
             }
         }
+        failures += addPairs(console)
         console.write("  heapf:  ")
         console.write(decimal: UInt64(failures))
         console.write(" failed allocations in user calls, each NO_MEMORY and nothing left\n")
+    }
+
+    /// `Syscalls.addPair` (channel_create, eventpair_create, fifo_create,
+    /// process_create) with the handle table's slot allocation failing on
+    /// the first add, then the second, then neither but the out pointer
+    /// unwritable: every failure leaves no object and no handle behind
+    /// (the first object, or the first handle, used to leak).
+    private static func addPairs(_ console: Uart) -> Int {
+        var failed = 0
+        do throws(Status) {
+            let table = try HandleTable()
+            for after in 0...2 {
+                let objects = Objects.live.load(ordering: .relaxed)
+                let (first, second) = try Channels.create()
+                HeapFaults.arm(after: after)
+                var status: Status? = nil
+                do throws(Status) {
+                    try Syscalls.addPair(table, first, second, ChannelObject.defaultRights,
+                                         ChannelObject.defaultRights, 0, 0)
+                } catch { status = error }
+                let fired = HeapFaults.disarm()
+                if fired { failed += 1 }
+                let expected: Status = fired ? .noMemory : .invalidArgs
+                if status != expected { fail(console, "addPair", "answered the wrong status") }
+                if table.count != 0 || Objects.live.load(ordering: .relaxed) != objects {
+                    fail(console, "addPair", "left a handle or an object behind")
+                }
+            }
+        } catch {
+            fail(console, "addPair", "setup")
+        }
+        return failed
     }
 
     /// Runs `make` once per allocation it makes, failing that one. The

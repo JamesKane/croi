@@ -24,16 +24,8 @@ extension Syscalls {
             let job = try table.get(handle, type: .job, rights: .manageProcess)
             let created = try Processes.create(job: job.object)
             try? Names.set(created.process, (try? Names.fromUser(a[1], a[2])) ?? ObjectName(repeating: 0))
-            let process: UInt32
-            do throws(Status) {
-                process = try table.add(created.process, rights: ProcessObject.defaultRights)
-            } catch {
-                created.vmar.release()
-                throw error
-            }
-            let vmar = try table.add(created.vmar, rights: VmarObject.defaultRights)
-            try put(process, a[4])
-            try put(vmar, a[5])
+            try addPair(table, created.process, created.vmar, ProcessObject.defaultRights, VmarObject.defaultRights,
+                        a[4], a[5])
         case 62:  // process_start(process, thread, entry, stack, arg1 handle, arg2)
             let process = try table.get(handle, type: .process, rights: .write)
             let thread = try table.get(UInt32(truncatingIfNeeded: a[1]), type: .thread, rights: .write)
@@ -146,9 +138,38 @@ extension Syscalls {
                                           reservation: options & (reserve | jit) != 0, jit: options & jit != 0)
             }
         }
-        let child = try Processes.makeVmar(v.aspace, region: region.id, base: region.base, size: region.size)
-        try put(try table.add(child, rights: rights), a[3])
-        try put(region.base, a[4])
+        // Past this point a failure destroys the region it made: it would
+        // stay reserved with nothing to destroy it.
+        func undo() {
+            _ = try? vm { () throws(VmError) in
+                try UserAspace.withView(v.aspace) { (aspace: borrowing UserAspace) throws(VmError) in
+                    try aspace.destroyRegion(region.id)
+                }
+            }
+        }
+        let child: ObjectPointer
+        do throws(Status) {
+            child = try Processes.makeVmar(v.aspace, region: region.id, base: region.base, size: region.size)
+        } catch {
+            undo()
+            throw error
+        }
+        let value: UInt32
+        do throws(Status) {
+            value = try table.add(child, rights: rights)
+        } catch {
+            child.release()
+            undo()
+            throw error
+        }
+        do throws(Status) {
+            try put(value, a[3])
+            try put(region.base, a[4])
+        } catch {
+            try? table.close(value)
+            undo()
+            throw error
+        }
     }
 
     /// vmar_map_view(vmar | perms << 32, vmar_offset, vmo, vmo_offset, len),

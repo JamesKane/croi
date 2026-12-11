@@ -282,8 +282,22 @@ enum TraceControl {
         try Resources.check(table, resource, system: UInt64(CROI_RSRC_SYSTEM_TRACING_BASE))
         var handles = UniqueArray<UInt32>()
         for cpu in 0..<Smp.count {
-            guard let vmo = Trace.ringVmo(cpu) else { throw .badState }
-            handles.append(try table.add(try VmoObject.wrap(vmo), rights: .basic | .read | .map | .getProperty))
+            do throws(Status) {
+                guard let vmo = Trace.ringVmo(cpu) else { throw .badState }
+                let object = try VmoObject.wrap(vmo)
+                let handle: UInt32
+                do throws(Status) {
+                    handle = try table.add(object, rights: .basic | .read | .map | .getProperty)
+                } catch {
+                    object.release()
+                    throw error
+                }
+                handles.append(handle)
+            } catch {
+                // The rings already added go with the failure.
+                for i in 0..<handles.count { try? table.close(handles[i]) }
+                throw error
+            }
         }
         return handles
     }

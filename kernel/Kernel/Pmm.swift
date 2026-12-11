@@ -288,18 +288,27 @@ let pmmLock = SpinLock()
     }
 
     /// Pages in each PageState (indexed by raw value), by a scan of every
-    /// arena (ZX_INFO_KMEM_STATS; not a hot path).
-    func pageCounts() -> InlineArray<7, UInt64> {
-        pmmLock.withLock { () -> InlineArray<7, UInt64> in
-            var counts = InlineArray<7, UInt64>(repeating: 0)
-            for a in 0..<arenaCount {
-                for i in 0..<arenas[a].pageCount {
+    /// arena (ZX_INFO_KMEM_STATS; not a hot path). A snapshot taken a chunk
+    /// at a time: the scan of every page record under one hold of the lock
+    /// stalled every CPU that wanted a page, interrupts masked, for seconds
+    /// on a big machine. Mutating, so a global's lookups don't copy it.
+    mutating func pageCounts() -> InlineArray<7, UInt64> {
+        var counts = InlineArray<7, UInt64>(repeating: 0)
+        let chunk: UInt64 = 16384
+        for a in 0..<arenaCount {
+            var first: UInt64 = 0
+            while first < arenas[a].pageCount {
+                let end = min(first + chunk, arenas[a].pageCount)
+                let saved = pmmLock.acquire()
+                for i in first..<end {
                     let state = Int(unsafe page(arenas[a], i).pointee.state.rawValue)
                     if state < 7 { counts[state] += 1 }
                 }
+                pmmLock.release(saved)
+                first = end
             }
-            return counts
         }
+        return counts
     }
 
     /// Returns a page to the free list. Freeing a page that isn't allocated

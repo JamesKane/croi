@@ -470,7 +470,13 @@ struct PacketSource: ~Copyable {
         guard port.type == .port else { throw .wrongType }
         guard let raw = unsafe heap.allocate(size: MemoryLayout<PacketSource>.size) else { throw .noMemory }
         let address = UInt64(UInt(bitPattern: raw))
-        let record = try QueuedPacketPointer.allocate(PortPacket(key: key, type: type), source: address)
+        let record: QueuedPacketPointer
+        do throws(Status) {
+            record = try QueuedPacketPointer.allocate(PortPacket(key: key, type: type), source: address)
+        } catch {
+            unsafe heap.free(raw)  // the source record leaked
+            throw error
+        }
         port.object.retain()
         unsafe raw.bindMemory(to: PacketSource.self, capacity: 1)
             .initialize(to: PacketSource(port: port.object.address, record: record))

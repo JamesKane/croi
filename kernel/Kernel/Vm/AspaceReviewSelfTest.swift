@@ -80,6 +80,21 @@ enum AspaceReviewSelfTest {
             UserAspaces.entryLimit = limit
 
             step = 4
+            // An execute fault on a present device page (the tables never
+            // make device memory executable on arm64 and rv64) is refused,
+            // not "resolved" for the thread to take again for ever.
+            #if !arch(x86_64)
+            let device = try Vmo(contiguous: page, cache: .device)
+            let deviceAt = try a.map(device, size: page, rights: .read | .execute)
+            Scheduler.setAspace(a.record)
+            let first = UserAspaces.handleFault(at: deviceAt, write: false, execute: true)
+            let second = UserAspaces.handleFault(at: deviceAt, write: false, execute: true)
+            Scheduler.setAspace(nil)
+            guard !second else { panic("aspace review: an execute fault on a device page was resolved again") }
+            _ = first
+            try a.unmap(deviceAt, size: page)
+            #endif
+
             // A view that can't be inserted leaves the old one: a shared
             // read-only page can only be mapped read (the refusal came
             // after the old view went).

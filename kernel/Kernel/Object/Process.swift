@@ -549,7 +549,10 @@ enum Processes {
         } catch {
             object.header.lock.withLock { thread.pointee.state = .dead }
             object.updateSignals(clear: 0, set: Signals.taskTerminated)
-            exitBookkeeping(process: process)
+            // No thread will ever run: if this was the process's first, it
+            // is dying with its handles and address space, so it goes now
+            // (it stayed dying for ever). The caller isn't in it.
+            if exitBookkeeping(process: process) { teardown(process) }
             object.release()
             throw .noMemory
         }
@@ -598,8 +601,13 @@ enum Processes {
         let thread = ThreadObjectPointer(object: object)
         Exceptions.raiseSynthetic(UInt32(CROI_EXCP_THREAD_EXITING), frame: 0)  // its debugger (K13g)
         let (cpuTime, queueTime) = Scheduler.runtime(me)
+        var channel: UInt64 = 0
         object.header.lock.withLock {
             thread.pointee.state = .dead
+            // Zircon's Exceptionate::shutdown: its channel closes (the user
+            // end sees PEER_CLOSED) and a new one is BAD_STATE.
+            channel = thread.pointee.exceptionChannel
+            thread.pointee.exceptionChannel = 0
             thread.pointee.thread = 0
             thread.pointee.finalCpuTime = cpuTime
             thread.pointee.finalQueueTime = queueTime
@@ -610,6 +618,7 @@ enum Processes {
             ProcessPointer(object: owner).pointee.deadCpu += cpuTime
             ProcessPointer(object: owner).pointee.deadQueue += queueTime
         }
+        Exceptions.releaseChannel(channel)
         object.updateSignals(clear: Signals.threadRunning, set: Signals.taskTerminated)
         Scheduler.dropOwnership()  // calls it received and never answered
         let process = thread.pointee.process
@@ -813,9 +822,13 @@ enum Processes {
     static func kill(job object: ObjectPointer) {
         let job = JobPointer(object: object)
         var children = UniqueArray<UInt64>()
+        var channels = UniqueArray<UInt64>()  // its exception channels, shut down
         object.header.lock.withLock {
             if !job.pointee.dead { job.pointee.returnCode = TaskReturnCode.syscallKill }
             job.pointee.dead = true
+            if job.pointee.exceptionChannel != 0 { channels.append(job.pointee.exceptionChannel) }
+            job.pointee.exceptionChannel = 0
+            while let debugger = job.pointee.debugChannels.popLast() { channels.append(debugger) }
             for i in 0..<job.pointee.children.count {
                 let child = ObjectPointer(address: job.pointee.children[i])
                 // Only those still referenced elsewhere: a child on its way
@@ -833,6 +846,7 @@ enum Processes {
             }
             child.release()
         }
+        for i in 0..<channels.count { Exceptions.releaseChannel(channels[i]) }
         object.updateSignals(clear: 0, set: Signals.taskTerminated)
     }
 
@@ -843,6 +857,9 @@ enum Processes {
         guard me.pointee.object != 0 else { Scheduler.exit(Int(code)) }
         let process = ThreadObjectPointer(object: ObjectPointer(address: me.pointee.object)).pointee.process
         kill(process: process, code: code, sparing: me)
+        // The caller is killed too, though no interrupt was sent to it: its
+        // THREAD_EXITING must not wait on a debugger that is going away.
+        Scheduler.locked { me.pointee.killPending = true }
         exitThread(Int(code))
     }
 

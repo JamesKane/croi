@@ -368,6 +368,13 @@ enum Exceptions {
         let (kernelEnd, userEnd) = try Channels.create()
         var replaced = UniqueArray<UInt64>()
         let refused = task.header.lock.withLock { () -> Status? in
+            // A task that ended has shut its exceptionates down (Zircon's
+            // Exceptionate::shutdown): BAD_STATE.
+            switch task.header.type {
+            case .thread: if ThreadObjectPointer(object: task).pointee.state == .dead { return .badState }
+            case .process: if ProcessPointer(object: task).pointee.state == .dead { return .badState }
+            default: if JobPointer(object: task).pointee.dead { return .badState }
+            }
             if debugger, task.header.type == .job {
                 let job = JobPointer(object: task)
                 var i = 0

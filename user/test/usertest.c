@@ -1056,6 +1056,23 @@ static int64_t exceptions(const startup_t *s) {
   CHECK(191, finished(process) == 78);
   sys(CROI_SYS_HANDLE_CLOSE, channel, 0, 0, 0, 0);
 
+  // A thread that ended has shut its exception channel down (Zircon's
+  // Exceptionate::shutdown): the user end sees PEER_CLOSED, and a new one
+  // is BAD_STATE.
+  {
+    uint32_t t = 0, dup = 0, ch = 0, again = 0;
+    uint32_t p = make_child(s, s->job, &t);
+    CHECK(766, sys(CROI_SYS_HANDLE_DUPLICATE, t, RIGHT_SAME, (uint64_t)&dup, 0, 0) == 0);
+    CHECK(767, sys(CROI_SYS_TASK_CREATE_EXCEPTION_CHANNEL, dup, 0, (uint64_t)&ch, 0, 0) == 0);
+    start_child(p, t, 1);
+    CHECK(768, wait_for(dup, CROI_SIGNAL_TASK_TERMINATED, 5000000000ull) & CROI_SIGNAL_TASK_TERMINATED);
+    CHECK(769, wait_for(ch, CROI_SIGNAL_PEER_CLOSED, 5000000000ull) & CROI_SIGNAL_PEER_CLOSED);
+    CHECK(770, sys(CROI_SYS_TASK_CREATE_EXCEPTION_CHANNEL, dup, 0, (uint64_t)&again, 0, 0) == ERR_BAD_STATE);
+    sys(CROI_SYS_HANDLE_CLOSE, ch, 0, 0, 0, 0);
+    sys(CROI_SYS_HANDLE_CLOSE, dup, 0, 0, 0, 0);
+    finished(p);
+  }
+
   // Order: the process's channel passes it on, the job's takes it.
   // 300 address spaces at once, past what 8-bit IDs can name.
   uint32_t many[300], vmar = 0;

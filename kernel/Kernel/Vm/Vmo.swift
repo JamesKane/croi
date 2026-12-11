@@ -354,6 +354,17 @@ enum DiscardState: UInt8 {
                     }
                 } ?? false
                 if !copied {
+                    // The parent's page the check at the top saw owed may
+                    // have been evicted since (it checked before this lock):
+                    // zeros here would stay in place of the file's data. Give
+                    // the page back; the caller asks the pager and tries again.
+                    if pointee.readsFromPager, offset < pointee.parentLimit, let parent = pointee.parent,
+                       parent.pagerGap(at: parentPosition(offset)) != nil {
+                        _ = pointee.pages.clear(index)
+                        pmm.free(phys)
+                        pointee.account?.uncharge(KernelLayout.pageSize)
+                        return nil
+                    }
                     unsafe page.initializeMemory(as: UInt8.self, repeating: 0, count: Int(KernelLayout.pageSize))
                 }
                 // Zeroed or copied through the cached physmap: a VMO mapped
@@ -1204,7 +1215,13 @@ struct Vmo: ~Copyable {
             let length = min(end, pageStart + page) - at
             // A child's or pager VMO's page is made its own first (a page
             // that can't be is left, as before).
-            if record.pointee.parent != nil || record.pointee.pager != nil { _ = record.commit(at: pageStart) }
+            // The loop makes a page per step over what the caller sizes: a
+            // killed thread leaves it, and a page that can't be made is the
+            // call's failure, not skipped (it ran on over the whole range).
+            if Scheduler.currentIfAny?.pointee.killPending == true { throw .badState }
+            if record.pointee.parent != nil || record.pointee.pager != nil {
+                guard record.commit(at: pageStart) != nil else { throw .outOfMemory }
+            }
             zeroOwn(at, at + length)
             at += length
         }

@@ -408,3 +408,19 @@ A job tree is at most 32 levels below the root (`Processes.rootHeight`,
 Zircon's `kRootJobMaxHeight`; OUT_OF_RANGE past it, usertest check 762):
 `task_kill` still recurses once a level. An exception is offered to every
 handler up the tree; the list is on the heap.
+
+
+## Error paths and ends of tasks (severity 2 backports, 2026-12-11)
+
+- A pair of new objects (channel, eventpair, fifo, process and its VMAR) is
+  added and written out by `Syscalls.addPair`: a failed add or write closes
+  what was added and releases the objects (the first one used to leak).
+  `vmar_allocate` destroys the region it made if a later step fails.
+  `channel_call` frees its reply if the actual counts can't be written.
+- A task that has ended has shut its exception channel down, as Zircon's
+  `Exceptionate::shutdown` does: the user end sees PEER_CLOSED, and a new
+  channel on it is BAD_STATE (a thread's at exit, a job's at kill, a
+  process's at teardown).
+- A first thread whose spawn fails takes the process down with it. A thread
+  killed by its own fault is marked killPending, so its THREAD_EXITING
+  doesn't wait on a debugger.

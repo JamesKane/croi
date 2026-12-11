@@ -638,3 +638,15 @@ resource.h, UserAspace.taskStats, Kernel/Object/KernelMemory.swift):
   scan of the PMM's page records (`Pmm.pageCounts`), and K14a's reclaim
   fields. The rest are 0.
 - Boot test mode 13 (`ProcessSelfTest.runMemoryStats`).
+
+
+## Faults and ZERO (severity 2 backports, 2026-12-11)
+
+- An execute fault on a present entry that can't execute (device memory on
+  arm64 and rv64) is refused; it was "resolved" and taken again for ever.
+- A pager fault whose page changed hands between the gap check and the
+  commit asks the pager again. A child's first touch gives its page back if
+  the parent's is owed again, rather than keeping zeros in its place.
+- ZERO on a child or pager VMO makes a page per step: it stops for a kill
+  and fails NO_MEMORY on a page it can't make (it ignored both).
+- `Pmm.pageCounts` takes the PMM lock 16384 pages at a time.

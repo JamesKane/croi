@@ -867,6 +867,11 @@ enum UserAspaces {
                     // accessed bit aging cleared, where the hardware faults
                     // instead of setting it (arm64, rv64 Svade): set it, and
                     // the page is newest again.
+                    // An execute fault on an entry that can't execute (device
+                    // memory the tables never make executable) is no fault
+                    // to resolve: it was answered resolved, and the thread
+                    // faulted again for ever.
+                    if execute, !present.attributes.executable { return false }
                     if !write || present.attributes.writable {
                         if mapping.vmo.pointee.reclaimable {
                             _ = aspace.pointee.arch.markAccessed(page)
@@ -917,7 +922,18 @@ enum UserAspaces {
                     paged = (mapping.vmo, offset, true)
                     return false
                 }
-                guard let phys = mapping.vmo.commit(at: offset) else { return false }
+                guard let phys = mapping.vmo.commit(at: offset) else {
+                    // The page may have changed hands since the gap check
+                    // (evicted, zeroed, written back, supplied): the pager
+                    // is asked again, and the fault retried, not a fatal
+                    // fault raised.
+                    if mapping.vmo.pointee.pager != nil || mapping.vmo.pointee.readsFromPager,
+                       mapping.vmo.pagerGap(at: offset) != nil {
+                        mapping.vmo.retain()
+                        paged = (mapping.vmo, offset, false)
+                    }
+                    return false
+                }
                 let rights = tracked && !dirty ? mapping.rights.subtracting(.write) : mapping.rights
                 do throws(VmError) {
                     try aspace.pointee.arch.map(virt: page, phys: phys, size: KernelLayout.pageSize,
