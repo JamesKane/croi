@@ -14,10 +14,10 @@ compiler runtime.
 It boots on **amd64, arm64 and rv64** from UEFI with ACPI and runs SMP on
 all three. userboot starts Embedded Swift programs from a Zircon-format
 bootfs, in processes that talk over channels and ports. Its first
-consumer, the Todhchai OS, runs on croi natively: its launcher and
+consumer, the Todhchai OS (since deleted), ran on croi natively: its launcher and
 services, devmgr with ACPI and PCI, drivers for virtio devices with
 interrupts and DMA, a file system on virtio-blk, and a framebuffer
-console. Performance targets come from Todhchai and are measured with
+console. Performance targets came from Todhchai and are measured with
 croi's own trace, under KVM on amd64 (a shared machine, so typical
 figures):
 
@@ -52,8 +52,7 @@ control, and an idle machine that takes no wakeups (Todhchai's idle
 desktop: 0 in 60 s). Bringing M4 up on croi also found and fixed a
 killed thread that ran on until an unrelated interrupt (amd64's SYSCALL
 return skipped the kill check) and long timers firing early under KVM.
-Next is what Todhchai's M5 (Vulkan over virtio-gpu) needs, then the
-deferred list below.
+Todhchai has since been deleted; next is the deferred list below.
 
 | Milestone | Scope | Status |
 |---|---|---|
@@ -122,7 +121,7 @@ What a Zircon user-space program would recognize:
 
 ### Modified or extended
 
-These are additions Todhchai needs. Each was checked against Zircon first.
+These are additions Todhchai needed. Each was checked against Zircon first.
 
 - **Real-time:** admission control that refuses with a reason against a
   per-user budget; capacity-aware EDF on heterogeneous cores; budget
@@ -157,7 +156,7 @@ These are additions Todhchai needs. Each was checked against Zircon first.
   bootloader protocols.
 - **Architectures** other than amd64, arm64 and rv64.
 - **Fuchsia above the kernel:** components, FIDL, Driver Framework and
-  the rest. Todhchai supplies the user space.
+  the rest. User space is another project's.
 
 ## Building
 
@@ -181,7 +180,7 @@ then userboot starts `bin/m2`, the M2 exit test, which ends by counting
 an idle machine's wakeups; then userboot powers the machine off
 (`userboot.shutdown=poweroff`) and QEMU must exit by itself.
 `croi.selftest=off` on the kernel command line skips the self-tests, as
-Todhchai's boots do (`boot-lean` tests that path; on arm64 and rv64
+a production boot would (`boot-lean` tests that path; on arm64 and rv64
 `boot-lean-icount` runs it with guest time from instruction counts).
 
 Timings are judged separately from correctness, after Todhchai's

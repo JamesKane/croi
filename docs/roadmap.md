@@ -1,7 +1,11 @@
 # croi roadmap
 
-croi's first consumer is Todhchai (`../todhchai`). Its kernel requirements
-are in `../todhchai/docs/croi-requirements.md` (items 1–19 and extensions
+Todhchai has been deleted (2026-12-11). What this file says about it is
+the history of why croi is as it is; the paths under `../todhchai` are
+gone. See "Replacing the Todhchai check" below.
+
+croi's first consumer was Todhchai (`../todhchai`). Its kernel requirements
+were in `../todhchai/docs/croi-requirements.md` (items 1–19 and extensions
 ext 1–10), and its milestone M2 ("croi reaches user space") was croi's
 first big target, reached on 2026-10-10 (K8c). Its M3 (native tier 0)
 closed the same day on croi's K9; its M4 (native desktop v0) needed K10
@@ -11,6 +15,24 @@ for Todhchai; its asks on croi so far are covered by existing calls
 (BAR sub-range physical VMOs with a per-VMO cache policy, counter_wait_async). This file orders croi's work so those needs are designed in
 early, not bolted on later. Reviewed against the requirements on
 2026-10-09 and re-synced on 2026-10-10.
+
+## Replacing the Todhchai check
+
+`todhchai-check` booted a consumer's own programs on the tree's kernel.
+Three things it covered, and what could replace each (none built yet):
+
+- What the root resource grants. Its one recorded catch was refusing port
+  0xCF9, which broke port-based PCI access while every croi test passed.
+  Replacement: usertest checks that the ranges a driver needs can be
+  claimed (amd64: ioports 0xCF8-0xCFF), next to check 228's refusals.
+- The ABI as a program outside croi's tests sees it. Replacement:
+  VectraOS's record of the statuses each syscall returns on the smoke
+  boot (`cmake/CheckSyscallStatuses.cmake`) and its frozen ABI facts. A
+  status record sees only paths the tests take, so it would not have
+  caught 0xCF9 by itself.
+- A machine without an IOMMU or the edu device: its boots had neither,
+  and every `tools/qemu.sh` boot has both. Replacement: a `qemu.sh`
+  option and one lean boot on that machine.
 
 ## M2 exit test (from Todhchai)
 
@@ -941,7 +963,8 @@ THREAD, VMO, maps, handle table) and the NAME property.
     new mode 17 checks; self-tests only.
   - Todhchai check (2026-10-12): tools/todhchai-check.py, ctest
     `todhchai-check`: Todhchai's --next test programs on this tree's
-    kernel before a commit (it catches the 0xCF9 regression).
+    kernel before a commit (it catches the 0xCF9 regression). Removed
+    with Todhchai (2026-12-11).
   - Open: once, under heavy parallel load (four TCG boots plus KVM boots),
     amd64's boot-amd-iommu-xt panicked in the sampler self-test with no
     kernel samples at all in the spinner's 80 ms (0 of 0, nothing

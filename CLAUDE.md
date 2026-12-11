@@ -18,8 +18,9 @@ Reference source: `../fuchsia/zircon/` (port semantics, not C++ structure).
 interrupts/IPIs/clock/timers, K3 threads + scheduling contexts, K4 VMM
 phase A, K5 objects, K6 syscalls/vDSO/user SIMD, K7 IPC/processes, K8
 userboot, K9 drivers/DMA/budgets for Todhchai's M3, K10 the desktop's
-needs for its M4) against Todhchai's needs (`../todhchai/docs/croi-requirements.md`).
-Check it before designing a subsystem: several extensions (MSI-capable
+needs for its M4) against the needs of Todhchai, croi's first consumer
+(since deleted: its mentions in croi are history, and the files they name
+are gone). Check it before designing a subsystem: several extensions (MSI-capable
 interrupts, IRQ affinity, scheduling contexts, device-local VMOs, shared
 read-only pages) must be designed in from the start.
 
@@ -41,19 +42,6 @@ override); `build/<arch>/esp/` is served to it as a FAT drive. Without
 and coreutils (`tools/qemu.sh`); `tools/bench.py` and `tools/zircon-bench`
 need Linux and KVM.
 
-## Todhchai's programs (todhchai-check)
-
-`tools/todhchai-check.py <arch>` (ctest `todhchai-check`, label
-`todhchai`) boots Todhchai's `td boot --next` test programs (sys-test,
-pthread-test, tls-test, services-test) from its newest bootfs
-(../todhchai or ../todhchai-c0, read only, copied) on this tree's loader
-and kernel, with td boot's QEMU command (KVM on amd64). td ci builds croi
-only from commits, so this is the pre-commit check of what croi changes
-under Todhchai: review round 1's port 0xCF9 refusal passed every croi test
-and failed sys-test (the check catches it). Launcher-manifest boots aren't
-covered (their bootfs is assembled per test). Skipped (77) with no bootfs;
-consoles in build/<arch>/todhchai/.
-
 ## Timing discipline (after Todhchai's docs/performance.md)
 
 Tests judge correctness; timings are judged by the bench, against this
@@ -72,7 +60,7 @@ machine's history:
   rule's fraction and its floor regresses; RULES in tools/bench.py), and
   writes `bench/out/report.md` with every boot's console in
   `bench/out/logs/`. Advisory here (this is a shared machine: other
-  agents, QEMU sessions, Todhchai's builds); `--enforce` only on a quiet,
+  agents, QEMU sessions); `--enforce` only on a quiet,
   dedicated one. `--record` refuses a busy machine (load above a quarter
   of the CPUs), a dirty tree, or a regression without `--accept`.
 - A regression is fixed or accepted in the open (roadmap), never
