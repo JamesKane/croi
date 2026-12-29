@@ -390,6 +390,7 @@ arch_xstate_save:
     ld      t2, 0(t2)                       // vlenb, or 0
     beqz    t2, 1f
     csrr    t3, vstart
+    csrw    vstart, zero
     csrr    t4, vl
     csrr    t5, vtype
     csrr    t6, vcsr
@@ -426,6 +427,7 @@ arch_xstate_restore:
     beqz    t2, 1f
     addi    a1, a0, 264
     slli    t0, t2, 3
+    csrw    vstart, zero
     vl8re8.v v0, (a1)
     add     a1, a1, t0
     vl8re8.v v8, (a1)
